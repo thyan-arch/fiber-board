@@ -446,6 +446,12 @@
   //   c. 光線取樣是四維的（q 兩維、t 兩維），同樣的點數比 samplePanel 的二維取樣粗，所以預設追 2 × samples 條光線。
   //   d. 一根光纖的接收光錐如果整個落在圖片裡、也整個落在光源裡（或整個在外面），又碰不到擋光片，
   //      結果只和圖片有關：這時直接用收光核 K̃ 在圖片上加權平均（和 samplePanel 同一組點、同樣的權重），最準也最快。
+  //   e. 光源只佔接收光錐一小塊（光源很小、很遠，或只有一個角伸進光錐）時，384 條光線裡只有幾條打得到它，
+  //      亮度會一格一格跳（20 × 20 mm 的光源在 301 mm 高：只有 1–3 條，誤差三成以上）。這種光纖改成直接對光源取樣：
+  //      在「光源和光錐在光源高度的外接方框的交集」這塊長方形裡均勻放 M 個點 P，各配一個纖芯上的點 q，
+  //      光線的斜率 t = (P − q) / hs，落在光錐裡的才算。同一個積分換個變數：d²t = dA_P / hs²，
+  //        C_光源 = 面積 / (π·sin²θa·hs²) × 平均[ cos⁴θ × 圖片的顏色 × 沒被擋住 ]。
+  //      沒打到光源、看到房間的那些光線照舊用原本的光線算（它們佔光錐的大部分，不會有這個問題）。
   //
   // 參數
   //   fibers：{ n, x, y }；a：纖芯半徑（mm）；na：數值孔徑。
@@ -512,6 +518,21 @@
     filmPat = { a: a, gap: gap, tanT: tanT, M: M, dx: dx, dy: dy, w: w, invSum: 1 / sum };
     return filmPat;
   }
+
+  // 對光源取樣用的點（見 sampleStack 的 e.）：纖芯上的點 q（向日葵螺旋）配上光源那一塊長方形裡的點（R2 低差異序列，0–1）。
+  var lsCache = null;
+  function lightPattern(a, K) {
+    if (lsCache && lsCache.a === a && lsCache.K === K) return lsCache;
+    var qx = new Float64Array(K), qy = new Float64Array(K), u = new Float64Array(K), v = new Float64Array(K), perm = vdcPerm(K);
+    for (var j = 0; j < K; j++) {
+      var i = perm[j], r = a * Math.sqrt((i + 0.5) / K), ph = i * GOLDEN_ANGLE + 1.0;
+      qx[j] = r * Math.cos(ph); qy[j] = r * Math.sin(ph);
+      u[j] = (0.5 + (j + 1) * 0.7548776662466927) % 1; v[j] = (0.5 + (j + 1) * 0.5698402909980532) % 1;
+    }
+    lsCache = { a: a, K: K, qx: qx, qy: qy, u: u, v: v };
+    return lsCache;
+  }
+  var LS_FRAC = 0.2;                    // 光源在收光圓錐裡佔不到這個比例（照面積估）就改成對光源取樣
 
   var stkN = 0, stkFx = null, stkFy = null, stkLx = null, stkLy = null, stkBx = null, stkBy = null;
   var stkM = 0, stkPx = null, stkPy = null;
@@ -645,6 +666,54 @@
         if (lS === 0) { ri *= aR; gi *= aG; bi *= aB; }
         out[i * 3] = ri; out[i * 3 + 1] = gi; out[i * 3 + 2] = bi;
         continue;
+      }
+      if (lS === 2 && !lDisc && hs * tanT >= 3 * a) {
+        // 光源在光錐裡佔多少（照面積估）：太小就對光源取樣（上面的 e.）。
+        // 光源貼得很近（光錐在那裡還沒張開、比纖芯大不了多少）時不用：那時 P 和 q 配起來大多落在光錐外，反而更不準。
+        var rx0 = lx0 > x - rL ? lx0 : x - rL, rx1 = lx1 < x + rL ? lx1 : x + rL;
+        var ry0 = ly0 > y - rL ? ly0 : y - rL, ry1 = ly1 < y + rL ? ly1 : y + rL;
+        var cw = rx1 - rx0, chh = ry1 - ry0;
+        if (cw > 0 && chh > 0 && cw * chh < LS_FRAC * Math.PI * rL * rL) {
+          var lp = lightPattern(a, M), LQX = lp.qx, LQY = lp.qy, LU = lp.u, LV = lp.v, tan2 = tanT * tanT, tx, ty, r2, qx, qy;
+          for (k = 0; k < M; k++) {
+            qx = LQX[k]; qy = LQY[k];
+            tx = (rx0 + LU[k] * cw - x - qx) / hs; ty = (ry0 + LV[k] * chh - y - qy) / hs;
+            r2 = tx * tx + ty * ty;
+            if (r2 > tan2) continue;
+            if (bS) {
+              dx = qx + bh * tx - bdx; dy = qy + bh * ty - bdy;
+              if (bDisc ? dx * dx + dy * dy < br2 : (dx > -bhw && dx < bhw && dy > -bhh && dy < bhh)) continue;
+            }
+            w = 1 / ((1 + r2) * (1 + r2));
+            idx = -1;
+            if (fS !== 0) {
+              u = fx + (qx + gap * tx) * sx; v = fy + (qy + gap * ty) * sy;
+              if (u >= 0 && u < wLim && v >= 0 && v < hLim) idx = ((v | 0) * mw + (u | 0)) * 3;
+            }
+            if (idx >= 0) { ri += w * data[idx]; gi += w * data[idx + 1]; bi += w * data[idx + 2]; } else { ri += w; gi += w; bi += w; }
+          }
+          var kk = cw * chh / (Math.PI * (tanT * tanT / (1 + tanT * tanT)) * hs * hs * M);
+          ri *= kk; gi *= kk; bi *= kk;
+          // 看到房間的那些光線（沒被擋住、也沒打到光源）
+          if (aR + aG + aB > 0) {
+            for (k = 0; k < N; k++) {
+              if (bS) {
+                dx = box[k] - bdx; dy = boy[k] - bdy;
+                if (bDisc ? dx * dx + dy * dy < br2 : (dx > -bhw && dx < bhw && dy > -bhh && dy < bhh)) continue;
+              }
+              u = x + lox[k]; v = y + loy[k];
+              if (u >= lx0 && u < lx1 && v >= ly0 && v < ly1) continue;
+              idx = -1;
+              if (fS !== 0) {
+                u = fx + fox[k]; v = fy + foy[k];
+                if (u >= 0 && u < wLim && v >= 0 && v < hLim) idx = ((v | 0) * mw + (u | 0)) * 3;
+              }
+              if (idx >= 0) { ro += data[idx]; go += data[idx + 1]; bo += data[idx + 2]; } else { ro += 1; go += 1; bo += 1; }
+            }
+          }
+          out[i * 3] = ri + aR * ro * invN; out[i * 3 + 1] = gi + aG * go * invN; out[i * 3 + 2] = bi + aB * bo * invN;
+          continue;
+        }
       }
       if (!bS && fS === 1 && lS === 2 && !lDisc) {
         // 最常見的情況：圖片蓋滿、光源只填了一部分的光錐（板子靠邊的光纖）
@@ -915,6 +984,11 @@
   //   蓋描圖紙時，光從端面到紙上（距離 h）照同一個核再攤開一次，比貼著端面多出 8κ·h²：
   //     D = √((2a)² + 8κ·(g² + h²))。h = 0 時和直接看一樣。
   //   沒有算光纖的疏密：洞距比這個直徑大時，畫面先受洞距限制。
+  //
+  //   slopeMax（選用，光源和圖片分開時用）：光線實際上最斜到多少（斜率）。光源比收光圓錐小的時候，
+  //   打得到光源的光線只佔圓錐中間一小束，斜率大約在「光源的半寬 ÷ 光源的高度」以內：光線比較平行，圖片上的一個點就攤得比較小。
+  //   斜率在半徑 s 的圓盤裡均勻時，落點的均方半徑是 g²·s²/2，所以圓錐那一項改成 4·g²·s²，和 8κ·g² 取小的。
+  //   只影響圖片這一側（g）；描圖紙那一側（h）是光纖射出來的光，照原本的算。
   function blurDiameter(o) {
     o = o || {};
     var a = Math.max(0, num(o.a, 0));
@@ -923,7 +997,10 @@
     var h = Math.max(0, num(first(o.diffDist, o.h), 0));
     var T = na * na;
     var kappa = -Math.log(1 - T) / T - 1;
-    return Math.sqrt(4 * a * a + 8 * kappa * (g * g + h * h));
+    var gTerm = 8 * kappa * g * g;
+    var sm = num(o.slopeMax, Infinity);
+    if (sm >= 0 && isFinite(sm)) gTerm = Math.min(gTerm, 4 * g * g * sm * sm);
+    return Math.sqrt(4 * a * a + gTerm + 8 * kappa * h * h);
   }
 
   // ---------------------------------------------------------------- 讀數
@@ -976,8 +1053,6 @@
     var spotFloorRel = CONST.diffuserTau * sin2 * transLum * spots.floor;
     var edge = CONST.eyeEdgeDeg * DEG;
     var mc = maxCounts({ W: W, H: H, margin: margin, d: d, layout: layout });
-    var blurDirectD = blurDiameter({ a: a, na: na, gap: gap });
-    var blurDiffuserD = blurDiameter({ a: a, na: na, gap: gap, diffDist: h });
 
     // 光源（SPEC-3D 第 9 節）：分開模式是一塊在 gap + lightDist 高的燈板；螢幕模式的光源就是螢幕那一塊（高度 gap）。
     // 沒給光源的大小位置時，當成和板子一樣大、在板子正上方。
@@ -1004,6 +1079,23 @@
       if (fc < fillCorner) fillCorner = fc;
       if (fc > fillCornerMax) fillCornerMax = fc;
     }
+    // 整塊板子上最亮的地方：光纖排的範圍裡，最靠近光源中心的那一點（長方形的光源，離它的中心愈近看到的愈多）。
+    // 光源偏到一邊時，最亮的不是板子中央。
+    var bestX = Math.min(Math.max(lCx, margin + 0.5 * pitchX), W - margin - 0.5 * pitchX);
+    var bestY = Math.min(Math.max(lCy, margin + 0.5 * pitchY), H - margin - 0.5 * pitchY);
+    if (!(bestX >= 0)) bestX = W / 2;
+    if (!(bestY >= 0)) bestY = H / 2;
+    var fillMax = lightFill({ x: bestX, y: bestY, a: aFill, na: na, light: lightRect });
+    if (fillCenter > fillMax) fillMax = fillCenter;
+    if (fillCornerMax > fillMax) fillMax = fillCornerMax;
+    // 光源在不在板子上方：把光源的長方形往外擴一圈（一根光纖在光源高度看到的範圍半徑），和光纖排的範圍有沒有交集
+    var reach = a + lightHs * tanT;
+    var lightOver = lW > 0 && lH > 0 && lightRect.x - reach < W - margin && lightRect.x + lW + reach > margin &&
+      lightRect.y - reach < H - margin && lightRect.y + lH + reach > margin;
+    // 模糊直徑。光源和圖片分開、光源又比收光圓錐小的時候，光線比較平行（斜率最多大約是光源的半寬 ÷ 高度）
+    var slopeMax = (!screenMode && lightHs > 0) ? Math.min(lW, lH) / 2 / lightHs : Infinity;
+    var blurDirectD = blurDiameter({ a: a, na: na, gap: gap, slopeMax: slopeMax });
+    var blurDiffuserD = blurDiameter({ a: a, na: na, gap: gap, diffDist: h, slopeMax: slopeMax });
 
     return {
       n: n, cols: cols, rows: rows, pitchX: pitchX, pitchY: pitchY,
@@ -1047,6 +1139,10 @@
       lightFillCenter: fillCenter,
       lightFillCorner: fillCorner,
       lightFillCornerMax: fillCornerMax,
+      lightFillMax: fillMax,                 // 整塊板子上最亮的地方（最靠近光源中心的那一點）看到多少
+      lightBest: [bestX, bestY],             // 那一點在哪（板子座標）
+      lightOver: lightOver,                  // 光源有沒有在板子上方（有沒有任何一根光纖看得到它）
+      lightNarrow: isFinite(slopeMax) && slopeMax < tanT,   // 光源比收光圓錐小：光線比較平行
       // 直接看時，亮點從哪裡開始變暗、到哪裡完全看不到（離板子中心，mm）；eyeFullRadiusMm 是剩一半的位置
       eyeDimStartMm: eyeDist * Math.tan(Math.max(0, theta - edge)),
       eyeDarkMm: eyeDist * Math.tan(Math.min(89 * DEG, theta + edge))

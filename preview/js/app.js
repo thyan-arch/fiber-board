@@ -8,7 +8,11 @@
  * A 板上方的東西有兩種擺法（state.lightMode，SPEC-3D 第 9 節）：
  *   'separate'（預設）：光源、圖片、擋光片是三個分開的東西。光源是一塊朝下照的燈板，在圖片上方 lightDist；
  *     圖片是一張透明片（可以選「沒有圖片」），離光纖端面 gap；擋光片（blockOn）是一片不透光的薄片，離光纖端面 blockH。
- *     三樣都可以抓著拖。panelW／H／Cx／Cy、gap、fit、pixelate 指的是圖片；panelNits 是光源的亮度。
+ *     三樣都可以抓著拖。panelW／H、gap、fit、pixelate 指的是圖片；panelNits 是光源的亮度。
+ *     圖片是一張卡片，插在光源下方的卡槽裡（SPEC-3D 第 12 節）：光源和卡槽用支架連成一組，卡槽的中心就在光源的正下方。
+ *     卡片只能沿卡槽左右滑：state.cardIn = 1 是插到底，0 是抽出來（卡片整張在板子左邊外面）。
+ *     這時 panelCx、panelCy 不是使用者自己擺的，每次重算時由光源的位置和 cardIn 推出來（applyCard）。
+ *     在圖片清單換圖時，舊卡片先往左抽出、新卡片再從左邊插進去（stepSwap）；滑動途中物理照卡片當下的位置算。
  *   'screen'：光源和圖片合在一起，就是原本的發光面板（手機螢幕）。它有兩面（state.panelFace）：
  *     'down' 是翻過去蓋在 A 板上（光纖收得到螢幕的光），'up' 是正面朝上（看得到圖，但朝著光纖的是背面，面板範圍裡沒有光）。
  *     切換時 A 板有翻面的動畫。擋光片要放在螢幕和光纖之間才有作用。
@@ -54,21 +58,25 @@
   var LIGHT_MAX = 300;                                     // 光源最遠可以離圖片多遠（mm）
   var BLOCK_MIN = 5, BLOCK_MAX = 200;                      // 擋光片的大小範圍（mm）
   var KEEP = 5;                                            // 東西可以拖出板子，但至少留這麼多在板子上（mm）
+  var CARD_CLEAR = 8;                                      // 卡片抽出來以後，右緣離板子左緣（和光源、卡槽原位的左緣）多遠（mm）
+  var CARD_SNAP_IN = 5, CARD_SNAP_OUT = 3;                 // 拖卡片時，離插到底／完全抽出這麼近就吸過去（mm）
+  var SWAP_MS = 500;                                       // 卡片抽出、插入各花多久（毫秒）
+  var QUICK_N = 10000;                                     // 光纖超過這麼多根：拖曳、卡片滑動時先用比較少的光線算，放開再算完整的
   var MODE_HINTS = {
-    separate: '光源在上面往下照，圖片是一張透明片。兩樣可以各自移動，中間還可以放擋光片。',
+    separate: '光源在上面往下照，圖片是一張透明片，插在光源下方的卡槽裡。中間還可以放擋光片。',
     screen: '光源和圖片是同一塊，像手機螢幕：整塊螢幕自己發光，翻面蓋在 A 板上。'
   };
   // 面板朝哪一面的說明。
   var FACE_HINTS = {
     down: '發光的那一面朝下，蓋在 A 板上，光纖收得到螢幕的光。',
-    up: '螢幕朝上，像手機放在桌上，看得到圖。朝著光纖的是面板的背面，B 板不會亮出圖。'
+    up: '螢幕朝上，像手機放在桌上，看得到圖。朝著光纖的是螢幕的背面，B 板不會亮出圖。'
   };
   var FLIP_MS = 800;                                       // 翻面動畫多長（毫秒）
   var BACK = [{ w: 1, h: 1, data: new Float32Array(3) }];  // 面板的背面：不發光（一張全黑的點陣圖）
-  // 兩種接法各會看到什麼。面板是翻面蓋在 A 板上的：光纖從下面看螢幕，看到的圖是正的。
+  // 兩種接法各會看到什麼。光纖是從下面往上看圖片（或螢幕）的，看到的圖是正的。
   var MAP_HINTS = {
     same: '光纖一根根直直穿過兩塊板子，B 板的圖是正的。',
-    mirror: '因為面板是翻面蓋上去的，這樣接 B 板的圖會左右相反。'
+    mirror: '光纖是從下面往上看圖的，這樣接 B 板的圖會左右相反。'
   };
   var ZOOM_MIN = 0.5, ZOOM_MAX = 40;
   var SAMPLES = P.CONST.samples;
@@ -80,7 +88,7 @@
       orient: 'portrait', cols: 40, rows: 40, wantCols: 40, wantRows: 40, lockSquare: false, layout: 'grid',
       fiberD: 2, na: 0.5, fiberLen: 0.5, margin: 10,
       img: 'scene8', panelPreset: 'a4', panelW: 210, panelH: 297, panelCx: 105, panelCy: 148.5,
-      fit: 'cover', pixelate: 0, gap: 1, panelNits: 400, xray: true, panelFace: 'down',
+      fit: 'cover', pixelate: 0, gap: 1, panelNits: 400, xray: true, panelFace: 'down', cardIn: 1,
       lightMode: 'separate', lightDist: 150, lightW: 210, lightH: 297, lightCx: 105, lightCy: 148.5,
       blockOn: false, blockShape: 'disc', blockSize: 60, blockCx: 105, blockCy: 148.5, blockH: 40,
       mapMode: 'same', diffuser: false, diffDist: 5, eyeDist: 50, ambient: 100,
@@ -104,10 +112,12 @@
     full: { fiberD: 1, layout: 'stagger', wantCols: 9999, wantRows: 9999 },
     sparse: { wantCols: 12, wantRows: 17, fiberD: 3 },
     scramble: { miswire: 100 },
-    // 沒有圖片、光源在 150 mm 高（沒有圖片時 gap 沒有東西，設 0，光源離光纖就剛好是 150）、直徑 60 mm 的圓片在 40 mm 高
-    shadow: { gap: 0, blockOn: true }
+    // 沒有圖片、光源在 150 mm 高（卡槽是空的，降到 0，光源離光纖就剛好是 150）、直徑 100 mm 的圓片在 40 mm 高。
+    // 圓片用 100 mm：影子中間有一塊直徑約 50 mm 的全黑，整體視角和手機上一眼就看得到（60 mm 的只剩中間幾根是黑的）。
+    shadow: { gap: 0, blockOn: true, blockSize: 100 }
   };
   var imgBefore = '';                   // 按「影子實驗」之前用的是哪張圖
+  var lastImg = 'scene8';               // 最近用過的那張圖（選了「沒有圖片」以後按「插入圖片」，插回這一張）
 
   // ---------------------------------------------------------------- 狀態與快取
 
@@ -131,6 +141,10 @@
   var frame = 0;
   // 翻面動畫：to 是要翻成哪一面；p 是進度（0–1）；landed：蓋上去時面板落到板子上了沒。
   var flip = { active: false, t0: 0, to: 'down', p: 0, landed: false };
+  // 卡槽裡的卡片（分開模式）。cardImg：現在卡片上是哪張圖（換圖動畫抽出來的那一段，它還是舊的那張；'none' = 卡槽是空的）。
+  // swap：卡片正在自己滑（按鈕或換圖）。pending = 抽出來以後要換上 state.img 那張圖；endIn = 換好以後要不要插回去（1 插、0 留在外面）。
+  var cardImg = 'scene8';
+  var swap = { active: false, pending: false, from: 1, to: 1, t0: 0, dur: 0, endIn: 1 };
   var perf = { compute: 0, drawA: 0, drawB: 0, drawS: 0, total: 0, frames: 0 };
   var lastOut = null;
   var el = {};                          // 常用的元素
@@ -188,6 +202,7 @@
     s.lightH = clamp(s.lightH, 20, 400);
     s.blockSize = clamp(Math.round(s.blockSize), BLOCK_MIN, BLOCK_MAX);
     s.blockH = clamp(Math.round(s.blockH * 2) / 2, 0, GAP_MAX + LIGHT_MAX);
+    s.cardIn = clamp(s.cardIn, 0, 1);
     if (s.lightMode !== 'screen') s.panelFace = 'down';             // 翻面只有螢幕才有
     s.diffDist = clamp(s.diffDist, 0, 30);
     s.eyeDist = clamp(s.eyeDist, 10, 300);
@@ -225,8 +240,89 @@
   // ---------------------------------------------------------------- 光源、圖片、擋光片
 
   function separate() { return state.lightMode !== 'screen'; }
-  // 有沒有圖片這個東西：分開模式選了「沒有圖片」就沒有透明片；螢幕模式一定有螢幕（沒有圖片就是全白的螢幕）。
-  function hasFilm() { return !separate() || state.img !== 'none'; }
+  // 現在畫出來的是哪張圖：分開模式是卡片上那一張（換圖動畫中還是舊的），螢幕模式就是選的那一張。
+  function shownImg() { return separate() ? cardImg : state.img; }
+  // 有沒有圖片這個東西：分開模式卡槽是空的（選了「沒有圖片」）就沒有透明片；螢幕模式一定有螢幕（沒有圖片就是全白的螢幕）。
+  function hasFilm() { return !separate() || cardImg !== 'none'; }
+  // 卡槽（分開模式）。它和光源連成一組，中心在光源的正下方；寬度跟著圖片的高。
+  //   xIn：卡片插到底時的左緣；xOut：完全抽出時的左緣（這時卡片的右緣在板子左緣、光源左緣、卡槽原位左緣的外面 CARD_CLEAR）。
+  function slotNow() {
+    var xIn = state.lightCx - state.panelW / 2;
+    var xOut = Math.min(0, xIn, state.lightCx - state.lightW / 2) - CARD_CLEAR - state.panelW;
+    return { xIn: xIn, xOut: xOut, travel: xIn - xOut, y: state.lightCy - state.panelH / 2, w: state.panelW, h: state.panelH };
+  }
+  // 分開模式：圖片（卡片）的位置由卡槽和 cardIn 決定，寫回 panelCx、panelCy，其他地方照舊讀這兩個數字。
+  function applyCard() {
+    if (!separate()) { cardImg = state.img; swap.active = swap.pending = false; return; }
+    var sl = slotNow();
+    state.cardIn = clamp(+state.cardIn || 0, 0, 1);
+    state.panelCx = sl.xOut + state.cardIn * sl.travel + state.panelW / 2;
+    state.panelCy = state.lightCy;
+  }
+  // 卡片現在（或它滑完以後）是不是插著的
+  function cardWanted() {
+    if (cardImg === 'none' && !swap.pending) return false;
+    if (swap.pending) return state.img !== 'none' && swap.endIn > 0.5;
+    return (swap.active ? swap.to : state.cardIn) > 0.5;
+  }
+  function easeIO(t) { return t <= 0 ? 0 : (t >= 1 ? 1 : (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)); }
+  function slideCard(to) {
+    swap.from = state.cardIn; swap.to = to; swap.t0 = now();
+    swap.dur = Math.max(140, SWAP_MS * Math.abs(to - swap.from));
+    swap.active = true;
+  }
+  // 卡片已經在卡槽外面：換上 state.img 那張圖，再插回去（選的是「沒有圖片」就讓卡槽空著）。
+  function takeCard() {
+    cardImg = state.img;
+    swap.pending = false; swap.active = false;
+    dirty.raster = true;
+    state.cardIn = 0;
+    if (cardImg !== 'none' && swap.endIn > 0.5) slideCard(1);
+  }
+  // 選的圖換了（state.img 已經改好）。animate：要不要播「舊的往左抽出、新的從左往右插入」。
+  function changeCard(animate) {
+    if (!separate() || !animate || !started || reducedMotion()) {
+      cardImg = state.img;
+      swap.active = swap.pending = false;
+      if (separate() && state.img !== 'none') state.cardIn = 1;
+      mark('raster');
+      return;
+    }
+    swap.pending = true; swap.endIn = 1;
+    if (cardImg === 'none' || state.cardIn <= 0) takeCard();      // 卡槽是空的（或卡片本來就在外面）：直接換上新的插進去
+    else if (!swap.active || swap.to !== 0) slideCard(0);
+    mark('sample');
+  }
+  // 「抽出圖片／插入圖片」。to：1 = 插到底、0 = 抽出來；不給就是切換。
+  function setCard(to) {
+    if (!separate()) return;
+    if (state.img === 'none') {
+      // 卡槽是空的：插回最近用過的那張圖
+      if (to !== 0) pickImage(lastImg && getSource(lastImg) ? lastImg : 'scene8');
+      return;
+    }
+    if (to === undefined) to = cardWanted() ? 0 : 1;
+    if (swap.pending) { swap.endIn = to; mark(); return; }         // 正在換圖：只記下換好以後要不要插回去
+    if (!started || reducedMotion()) { swap.active = false; state.cardIn = to; }
+    else if (state.cardIn !== to || swap.active) slideCard(to);
+    mark('sample');
+  }
+  // 每個畫格推進卡片的滑動。回傳 true 表示還沒滑完。
+  function stepSwap() {
+    if (!swap.active) return false;
+    if (!separate()) { swap.active = swap.pending = false; return false; }
+    var p = swap.dur > 0 ? (now() - swap.t0) / swap.dur : 1;
+    dirty.sample = true;
+    if (p >= 1) {
+      state.cardIn = swap.to;
+      swap.active = false;
+      if (swap.pending) takeCard();
+      dirty.ui = true;
+      return swap.active;
+    }
+    state.cardIn = swap.from + (swap.to - swap.from) * easeIO(p);
+    return true;
+  }
   // 光源離光纖端面多高（mm）。螢幕模式的光源就是螢幕。
   function lightTop() { return separate() ? state.gap + state.lightDist : state.gap; }
   // 擋光片現在離光纖端面多高：不能比光源高。state.blockH 留著使用者想要的高度，光源拉高以後它會回到那裡。
@@ -310,6 +406,7 @@
     frame = 0;
     var t0 = now();
     var flipping = stepFlip();
+    var sliding = stepSwap();
     var solid = in3d();
     if (!solid) { fitCanvas(el.canvasA); fitCanvas(el.canvasB); }
     fitCanvas(el.canvasSection);
@@ -336,7 +433,7 @@
     dirty.ui = false;
     perf.compute = t1 - t0; perf.drawA = t2 - t1; perf.drawB = t3 - t2; perf.drawS = t4 - t3;
     perf.total = now() - t0; perf.frames++;
-    if (flipping) { dirty.draw = true; schedule(); }
+    if (flipping || sliding || swap.active) { dirty.draw = true; schedule(); }
   }
 
   // 排列：先把想要的根數夾在這個直徑放得下的範圍，再算每根的位置。
@@ -364,6 +461,7 @@
   function compute() {
     var a = P.CONST.coreRatio * state.fiberD / 2;
     if (separate() && state.panelFace !== 'down') { state.panelFace = 'down'; flip.active = false; }
+    applyCard();
     if (dirty.layout) {
       doLayout();
       dirty.sample = dirty.map = dirty.eye = true;
@@ -382,10 +480,10 @@
       dirty.kout = false;
     }
     if (dirty.raster) {
-      var src = getSource(state.img);
-      if (!src) { state.img = 'scene8'; src = getSource('scene8'); }
-      var b = builtin(state.img);
-      cache.kind = b ? b.kind : (state.img === 'none' ? 'none' : 'photo');
+      var shown = shownImg(), src = getSource(shown);
+      if (!src) { state.img = cardImg = shown = 'scene8'; src = getSource('scene8'); }
+      var b = builtin(shown);
+      cache.kind = b ? b.kind : (shown === 'none' ? 'none' : 'photo');
       cache.raster = IM.rasterize(src, { panelW: state.panelW, panelH: state.panelH, fit: state.fit, pixelate: state.pixelate });
       cache.mips = P.buildMips(cache.raster);
       dirty.sample = true;
@@ -408,10 +506,13 @@
         x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH,
         mips: lit ? cache.mips : BACK, gap: state.panelFace === 'up' ? 0 : state.gap
       } : null;
+      // 光纖很多、又正在拖東西（或卡片正在滑）：先用四分之一的光線算，畫面才跟得上手；放開以後再用完整的算一次。
+      var quick = n > QUICK_N && (dragging || d3.dragging || swap.active);
+      cache.quick = quick;
       P.sampleStack({
         fibers: cache.fibers, a: a, na: state.na, mode: separate() ? 'separate' : 'screen',
         film: film, light: separate() ? lightRect() : null, block: blockNow(),
-        ambientIn: cache.levels.ambientIn, samples: SAMPLES, out: cache.input
+        ambientIn: cache.levels.ambientIn, samples: quick ? SAMPLES / 4 : SAMPLES, out: cache.input
       });
       cache.inRev++;
       dirty.out = true;
@@ -452,6 +553,8 @@
       lightMode: state.lightMode, lightDist: state.lightDist, lightW: state.lightW, lightH: state.lightH, lightCx: state.lightCx, lightCy: state.lightCy,
       panelW: state.panelW, panelH: state.panelH, panelCx: state.panelCx, panelCy: state.panelCy
     });
+    // 拖完了（或卡片滑完了），剛才那一格是用比較少的光線算的：再排一格用完整的算
+    if (cache.quick && !(dragging || d3.dragging || swap.active)) { dirty.sample = true; dirty.draw = true; root.setTimeout(schedule, 0); }
     clampView();
   }
 
@@ -496,6 +599,14 @@
             state.gap = clamp(Math.round(g * 10) / 10, 0, GAP_MAX);
             if (d3.dragging) hintDone();
             mark('kin');
+          },
+          // 卡片被沿著卡槽拖動（或用鍵盤移動）：f = 插進去幾成（0–1）
+          onCardIn: function (f) {
+            if (!separate()) return;
+            swap.active = swap.pending = false;
+            state.cardIn = clamp(+f || 0, 0, 1);
+            if (d3.dragging) hintDone();
+            mark('sample');
           },
           // 光源被拖動：位置（左上角，板子座標）或離圖片的距離
           onLightMove: function (lx, ly) {
@@ -590,13 +701,17 @@
     // 圖片（或螢幕）：位置、大小、朝哪一面、離光纖多遠、上面的圖。分開模式是一張透明片，選了「沒有圖片」就藏起來。
     if (cache.raster !== d3.rasterRef) { d3.rasterRef = cache.raster; d3.rasterVer++; }
     var pix = cache.kind === 'pixel' || state.pixelate > 0, sep = separate();
-    key = [px, py, state.panelW, state.panelH, state.panelFace, state.gap, d3.rasterVer, pix, sep, hasFilm()].join('|');
+    var sl = sep ? slotNow() : null;
+    key = [px, py, state.panelW, state.panelH, state.panelFace, state.gap, d3.rasterVer, pix, sep, hasFilm(),
+      sl ? sl.xIn + ',' + sl.xOut + ',' + swap.active : ''].join('|');
     if (key !== k.panel) {
       k.panel = key;
       h3.setPanel({
         x: px, y: py, w: state.panelW, h: state.panelH, canvas: cache.raster.canvas, pixelated: pix,
         face: state.panelFace, animate: flip.active, gap: state.gap, texVersion: d3.rasterVer,
-        kind: sep ? 'film' : 'screen', hidden: !hasFilm()
+        kind: sep ? 'film' : 'screen', hidden: !hasFilm(),
+        // 卡槽：卡片插到底、完全抽出時的左緣；locked = 卡片正在自己滑（換圖），這時抓不到
+        card: sl ? { xIn: sl.xIn, xOut: sl.xOut, locked: swap.active, snapIn: CARD_SNAP_IN, snapOut: CARD_SNAP_OUT } : null
       });
     }
 
@@ -664,6 +779,8 @@
     return {
       // 光源、圖片、擋光片（SPEC-3D 第 9 節）。mode = 'screen' 時光源就是面板；film = false 表示沒有透明片。
       mode: sep ? 'separate' : 'screen', film: hasFilm(),
+      // 卡槽（分開模式）：兩條軌道夾住圖片的上下兩個邊，從 x0 到 x1；in = 卡片插進去幾成
+      slot: sep ? (function () { var q = slotNow(); return { x0: q.xOut + q.w - 12, x1: q.xIn + q.w + 3, y0: q.y, y1: q.y + q.h, xIn: q.xIn, xOut: q.xOut, w: q.w, in: state.cardIn, empty: !hasFilm() }; })() : null,
       light: sep ? { x: lr.x, y: lr.y, w: lr.w, h: lr.h, hs: lr.hs, dist: state.lightDist } : null,
       block: blockNow(), hot: hot2d,
       W: cache.size.W, H: cache.size.H, margin: state.margin,
@@ -768,8 +885,22 @@
 
   function hitPanel(b) {
     if (!hasFilm()) return false;
-    var x = state.panelCx - state.panelW / 2, y = state.panelCy - state.panelH / 2;
-    return b.x >= x && b.x <= x + state.panelW && b.y >= y && b.y <= y + state.panelH;
+    var x = state.panelCx - state.panelW / 2, y = state.panelCy - state.panelH / 2, x1 = x + state.panelW;
+    if (separate()) {
+      if (swap.active) return false;                    // 卡片正在自己滑（換圖）：先不讓抓
+      if (x1 < CARD_GRIP) x1 = CARD_GRIP;               // 抽出來的卡片在板子左邊外面：板子左緣那一條也算抓得到，才拉得回來
+    }
+    return b.x >= x && b.x <= x1 && b.y >= y && b.y <= y + state.panelH;
+  }
+  var CARD_GRIP = 14;                   // 平面圖上，卡片抽出來以後，板子左緣往右這麼寬（mm）還抓得到它
+  // 把卡片的左緣放到 left（板子座標，mm）：換成 cardIn，靠近兩頭就吸過去。
+  function cardTo(left) {
+    var sl = slotNow();
+    left = clamp(left, sl.xOut, sl.xIn);
+    if (sl.xIn - left <= CARD_SNAP_IN) left = sl.xIn;
+    else if (left - sl.xOut <= CARD_SNAP_OUT) left = sl.xOut;
+    swap.active = swap.pending = false;
+    state.cardIn = sl.travel > 0 ? (left - sl.xOut) / sl.travel : 1;
   }
 
   // 平面圖上，板子座標 b 那一點按下去會抓到哪一樣東西：'block'｜'light'｜'panel'｜''。
@@ -783,6 +914,8 @@
       if (bl.shape === 'disc' ? dx * dx + dy * dy <= (hf.hw + pad) * (hf.hw + pad) : (Math.abs(dx) <= hf.hw + pad && Math.abs(dy) <= hf.hh + pad)) return 'block';
     }
     var lr = separate() ? lightRect() : null, inLight = false;
+    // 卡片抽出來了：它留在板子左緣的那一條，比光源的外框優先（光源的名牌還是抓得到光源）
+    if (lr && state.cardIn < 0.05 && hitPanel(b) && !(b.y <= lr.y + 4 * pad)) return 'panel';
     if (lr) {
       inLight = b.x >= lr.x - pad && b.x <= lr.x + lr.w + pad && b.y >= lr.y - pad && b.y <= lr.y + lr.h + pad;
       var deep = b.x >= lr.x + pad && b.x <= lr.x + lr.w - pad && b.y >= lr.y + pad && b.y <= lr.y + lr.h - pad;
@@ -870,6 +1003,7 @@
         var b = toBoard(c, pts[k[0]]), nx = st.cx + (b.x - st.bx), ny = st.cy + (b.y - st.by);
         if (st.what === 'block') { state.blockCx = nx; state.blockCy = ny; clampBlock(); }
         else if (st.what === 'light') { state.lightCx = nx; state.lightCy = ny; clampLight(); }
+        else if (separate()) cardTo(nx - state.panelW / 2);              // 圖片是卡槽裡的卡片：只能左右滑
         else { state.panelCx = nx; state.panelCy = ny; clampPanel(); }
         c.style.cursor = 'grabbing';
         mark('sample');
@@ -1038,7 +1172,7 @@
     text('hint-mapMode', MAP_HINTS[state.mapMode] || '');
 
     // 光源和圖片分開，還是合在一起（螢幕）：有些控制項只有其中一種用得到
-    var sep = separate(), film = hasFilm(), noImg = state.img === 'none';
+    var sep = separate(), film = hasFilm(), noImg = shownImg() === 'none';
     text('hint-lightMode', MODE_HINTS[state.lightMode] || '');
     show('row-lightDist', sep); show('row-lightSize', sep); show('row-lightCenter', sep);
     show('panelFace', !sep); show('panelFlip', !sep);
@@ -1046,20 +1180,35 @@
     text('subh-image', sep ? '圖片' : '螢幕上的圖');
     text('lab-panelNits', sep ? '光源亮度' : '螢幕亮度');
     text('lab-panelPreset', sep ? '圖片大小' : '螢幕大小');
-    text('lab-gap', sep ? '圖片離光纖端面多遠' : '螢幕離光纖端面多遠');
-    text('lab-lightDist', film ? '光源離圖片多遠' : '光源離光纖端面多遠');
-    text('hint-lightDist', '光源現在離光纖端面 ' + num(lightTop(), 0) + ' mm。離得越遠，板子四周收到的光越少。');
+    // 光源和卡槽連成一組：卡槽是空的時候，這兩個距離還是在（卡槽離光纖、光源離卡槽），所以都可以調
+    text('lab-gap', sep ? (film ? '圖片離光纖端面多遠' : '卡槽離光纖端面多遠') : '螢幕離光纖端面多遠');
+    text('lab-lightDist', film ? '光源離圖片多遠' : '光源離卡槽多遠');
+    text('hint-lightDist', '光源現在離光纖端面 ' + num(lightTop(), lightTop() < 10 ? 1 : 0) + ' mm。離得越遠，板子四周收到的光越少。');
     text('hint-gap', sep
-      ? (film ? '端面是光纖切平的那一頭。圖片離得越遠，B 板上的圖越糊。在立體畫面從側面看，可以直接抓著圖片拉高拉低。' : '現在沒有圖片，這個距離用不到。')
-      : '端面是光纖切平的那一頭。手機貼著放也有約 0.5 mm，因為螢幕上面還有一層玻璃。在立體畫面從側面看，可以直接抓著面板拉高拉低。');
-    // 沒有圖片（分開模式）：圖片的大小、位置、距離都用不到
+      ? (film ? '端面是光纖切平的那一頭。圖片離得越遠，B 板上的圖越糊。光源和卡槽連成一組，會跟著一起升降。在立體畫面從側面看，可以直接抓著圖片拉高拉低。'
+        : '卡槽現在是空的。它和光源連成一組：調這個距離，光源會跟著一起升降。')
+      : '端面是光纖切平的那一頭。手機貼著放也有約 0.5 mm，因為螢幕上面還有一層玻璃。在立體畫面從側面看，可以直接抓著螢幕拉高拉低。');
+    // 沒有圖片（分開模式）：圖片的大小用不到
     var offImg = sep && noImg;
-    ['row-panelPreset', 'row-panelSize', 'row-panelAct', 'fit', 'row-pixelate', 'row-gap'].forEach(function (id) {
+    ['row-panelPreset', 'row-panelSize', 'row-panelAct', 'fit', 'row-pixelate'].forEach(function (id) {
       var e = $(id);
       if (e) e.classList.toggle('is-off', offImg || (noImg && (id === 'fit' || id === 'row-pixelate')));
     });
-    ['panelPreset', 'panelW', 'panelH', 'panelRotate', 'panelCenter', 'gap'].forEach(function (id) { if ($(id).disabled !== offImg) $(id).disabled = offImg; });
+    ['panelPreset', 'panelW', 'panelH', 'panelRotate', 'panelCenter'].forEach(function (id) { if ($(id).disabled !== offImg) $(id).disabled = offImg; });
     ['fit-cover', 'fit-contain', 'pixelate'].forEach(function (id) { if ($(id).disabled !== noImg) $(id).disabled = noImg; });
+    // 卡槽：抽出／插入（實驗區工具列和控制欄各一顆，同一件事）
+    var inNow = cardWanted(), cardText = inNow ? '抽出圖片' : '插入圖片';
+    show('cardBtn', sep); show('row-card', sep);
+    text('cardBtn-long', cardText); text('cardBtn-short', inNow ? '抽出' : '插入');
+    attr('cardBtn', 'aria-label', cardText);
+    text('cardBtn2', cardText);
+    text('hint-card', !sep ? '' : (state.img === 'none' ? '卡槽現在是空的。按「插入圖片」，或在上面選一張圖。'
+      : (inNow ? '圖片插在卡槽裡，從左邊插進去。換一張圖，舊的會先抽出來。' : '圖片抽出來了，停在卡槽左邊外面。')));
+    text('panelCenter', sep ? '插到底' : '放回板子正中央');
+    // 擋光片：工具列上那一顆和控制欄的勾選是同一個開關
+    attr('blockBtn', 'aria-pressed', state.blockOn ? 'true' : 'false');
+    text('blockBtn-long', state.blockOn ? '拿掉擋光片' : '放擋光片');
+    attr('blockBtn', 'aria-label', state.blockOn ? '拿掉擋光片' : '放一片擋光片');
     // 擋光片
     var bOn = state.blockOn;
     ['blockShape', 'row-blockSize', 'row-blockH', 'row-blockCenter'].forEach(function (id) { $(id).classList.toggle('is-off', !bOn); });
@@ -1077,19 +1226,22 @@
     var up = state.panelFace === 'up';
     text('hint-panelFace', FACE_HINTS[state.panelFace] || '');
     text('panelFlip', up ? '翻面蓋上去' : '翻回正面');
-    text('head-a', sep ? '從光纖這邊往上看' : (up ? '發光面板正面朝上' : '發光面板翻面蓋著'));
+    text('head-a', sep ? '從光纖這邊往上看' : (up ? '螢幕正面朝上' : '螢幕翻面蓋著'));
     attr('canvasA', 'aria-label', sep
-      ? 'A 板：從光纖這邊往上看到的圖片、光源的範圍和擋光片'
-      : (up ? 'A 板：發光面板正面朝上放在光纖板上，看得到圖，光纖被面板的背面擋住'
-        : 'A 板：發光面板翻面蓋在光纖板上，畫的是光纖看到的螢幕'));
+      ? 'A 板：從光纖這邊往上看到的圖片（插在卡槽裡）、光源的範圍和擋光片'
+      : (up ? 'A 板：螢幕正面朝上放在光纖板上，看得到圖，光纖被螢幕的背面擋住'
+        : 'A 板：螢幕翻面蓋在光纖板上，畫的是光纖看到的螢幕'));
     text('cut-desc', sep
-      ? '照實際比例畫出相鄰幾根光纖和' + (film ? '圖片' : '收光的圓錐') + '。光源' + (bOn ? '和擋光片' : '') + '離得遠，畫在最上面，高度是示意。下面是另一端射出的光。'
-      : (up ? '照實際比例畫出相鄰幾根光纖。面板現在正面朝上，朝著光纖的是不發光的背面，收光範圍裡沒有螢幕的光。下面是另一端射出的光。'
-        : '照實際比例畫出相鄰幾根光纖。上面是翻面蓋著的面板和每根光纖的收光範圍，下面是另一端射出的光。'));
-    text('tagline', sep ? '光源照過圖片，進到 A 板的光纖，看 B 板會亮出什麼。' : '把發光面板翻面蓋在 A 板上，看光纖會在 B 板亮出什麼。');
-    text('hint-3d', sep ? (film ? '抓著光源或圖片拖拖看：從側面看可以拉高拉低' : (bOn ? '抓著光源或擋光片拖拖看：從側面看可以拉高拉低' : '抓著光源拖拖看：從側面看可以拉高拉低')) : '抓著面板拖拖看：從側面看可以拉高拉低');
-    text('panelMove', sep ? '移動東西' : '移動面板');
+      ? '照實際比例畫出相鄰幾根光纖和' + (film ? '卡槽裡的圖片' : '空的卡槽') + '。光源' + (bOn ? '和擋光片' : '') + '離得遠，畫在最上面，高度是示意。下面是另一端射出的光。'
+      : (up ? '照實際比例畫出相鄰幾根光纖。螢幕現在正面朝上，朝著光纖的是不發光的背面，收光範圍裡沒有螢幕的光。下面是另一端射出的光。'
+        : '照實際比例畫出相鄰幾根光纖。上面是翻面蓋著的螢幕和每根光纖的收光範圍，下面是另一端射出的光。'));
+    text('tagline', sep ? '光源照過圖片，進到 A 板的光纖，看 B 板會亮出什麼。' : '把螢幕翻面蓋在 A 板上，看光纖會在 B 板亮出什麼。');
+    text('hint-3d', sep
+      ? (film ? '抓著圖片左右拖，可以抽出、插入；從側面看可以拉高拉低' : (bOn ? '抓著光源或擋光片拖拖看：從側面看可以拉高拉低' : '抓著光源拖拖看：從側面看可以拉高拉低'))
+      : (up ? '抓著螢幕拖拖看。按「翻面蓋上去」後，才能拉高拉低' : '抓著螢幕拖拖看：從側面看可以拉高拉低'));
+    text('panelMove', sep ? '移動東西' : '移動螢幕');
     if ($('compare').disabled !== (sep && noImg)) $('compare').disabled = sep && noImg;
+    attr('compare', 'title', sep && noImg ? '沒有圖片，無法比對' : '');
 
     // 描圖紙與眼睛距離互斥。立體畫面裡鏡頭就是眼睛，「眼睛離板子多遠」用不到。
     var solid = in3d();
@@ -1124,13 +1276,13 @@
     if (sep) {
       var things = (film ? '圖片、' : '') + '光源' + (bOn ? '、擋光片' : '');
       if (touchMove) noteA = '用手指拖' + things + '。拖完再按一次「移動東西」，才能捲頁面。';
-      else noteA = (film ? '這是光纖往上看到的圖片。' : '現在沒有圖片。') + '虛線框是光源' + (bOn ? '，深色的是擋光片' : '') + '。' +
-        (hasTouch ? '手指要拖，先按「移動東西」。' : '都可以拖。');
-    } else if (touchMove) noteA = '用手指拖面板。拖完再按一次「移動面板」，才能捲頁面。';
-    else if (up) noteA = hasTouch ? '從上面看：螢幕朝上，看得到圖。光纖被面板的背面擋住。'
-      : '從上面看：螢幕朝上，看得到圖。光纖被面板的背面擋住，收不到螢幕的光。';
-    else noteA = hasTouch ? '光纖看到的螢幕。手指要拖面板，先按「移動面板」。'
-      : '這裡畫的是光纖看到的螢幕。拖曳面板可以移動它。';
+      else noteA = (film ? (state.cardIn <= 0 ? '圖片抽出來了，在板子左邊外面。' : '這是光纖往上看到的圖片，插在卡槽裡，只能左右滑。') : '卡槽是空的，沒有圖片。') +
+        '虛線框是光源' + (bOn ? '，深色的是擋光片' : '') + '。' + (hasTouch ? '手指要拖，先按「移動東西」。' : '都可以拖。');
+    } else if (touchMove) noteA = '用手指拖螢幕。拖完再按一次「移動螢幕」，才能捲頁面。';
+    else if (up) noteA = hasTouch ? '從上面看：螢幕朝上，看得到圖。光纖被螢幕的背面擋住。'
+      : '從上面看：螢幕朝上，看得到圖。光纖被螢幕的背面擋住，收不到螢幕的光。';
+    else noteA = hasTouch ? '光纖看到的螢幕。手指要拖螢幕，先按「移動螢幕」。'
+      : '這裡畫的是光纖看到的螢幕。拖曳螢幕可以移動它。';
     text('note-a', noteA);
 
     drawLink();
@@ -1204,19 +1356,40 @@
     if (dh && box.getBoundingClientRect().bottom - dh <= $('stage').getBoundingClientRect().bottom) root.scrollBy(0, dh);
   }
 
+  // 板子座標 (x, y) 那一點的光纖看到多少光源（0–1，房間的光不算、不管圖片）。withBlock：要不要算擋光片。
+  var oneFiber = { n: 1, x: new Float32Array(1), y: new Float32Array(1) }, oneOut = new Float32Array(3);
+  function shadowAt(x, y, a, withBlock) {
+    oneFiber.x[0] = x; oneFiber.y[0] = y;
+    P.sampleStack({ fibers: oneFiber, a: a, na: state.na, mode: 'separate', film: null, light: lightRect(),
+      block: withBlock ? blockNow() : null, ambientIn: 0, rays: 2048, out: oneOut });
+    return oneOut[0];
+  }
+
   function updateReadouts() {
     var st = cache.stats;
     var e = lastOut ? lastOut.exposure : 1;
     var verdictBox = $('verdict'), verdictH = verdictBox ? verdictBox.offsetHeight : 0;
     var eText = e >= 10 ? num(e, 0) : num(e, 1);
-    // 光源和圖片分開時，講「圖片」和「光源」；合在一起時是「面板」
-    var sep = separate(), film = hasFilm(), noImg = state.img === 'none';
-    var PIC = sep ? '圖片' : '面板', SRC = sep ? '光源' : '面板';
+    // 光源和圖片分開時，講「圖片」和「光源」；合在一起時是「螢幕」
+    var sep = separate(), film = hasFilm(), bOn = !!blockNow();
+    // 光纖現在看不看得到圖片：卡槽是空的，或卡片整張抽出來了，B 板上就只有光
+    var cardOut = sep && film && state.cardIn <= 0, cardPart = sep && film && state.cardIn > 0 && state.cardIn < 1;
+    var noImg = shownImg() === 'none' || cardOut;
+    var PIC = sep ? '圖片' : '螢幕', SRC = sep ? '光源' : '螢幕';
     var fillC = sep ? st.lightFillCenter : 1, fillK = sep ? st.lightFillCorner : 1;
-    var dotNits = st.directNits * fillC;                // 板子中央、圖片全白處的亮點有多亮
+    // 整塊板子最亮的地方看到多少光源。光源偏到一邊時，最亮的不是板子中央（offC）。
+    var fillM = sep ? st.lightFillMax : 1, offC = sep && st.lightFillMax > st.lightFillCenter + 0.02;
+    // 那裡的亮點有多亮（圖片全白處）：看到光源的部分是 1，其餘看到的是房間
+    var ambIn = typeof st.ambientIn === 'number' ? st.ambientIn : 0;
+    var dotRel = fillM + (1 - fillM) * ambIn, dotNits = st.directNits * dotRel;
+    var noLight = sep && fillM < 0.002;                 // 光纖完全收不到光源的光，只剩房間的光
+    var spot = offC ? '最靠近光源的地方' : '板子中央';
 
-    text('ro-direct', nits(st.directNits));
-    text('ro-direct-pct', pct(st.directRel));
+    text('lab-direct', sep ? '直接看，最亮的亮點' : '直接看，每個亮點');
+    text('ro-direct', nits(sep ? dotNits : st.directNits));
+    text('ro-direct-pct', pct(sep ? st.directRel * dotRel : st.directRel));
+    text('sub-direct-where', noImg ? spot : (sep && (fillK < 0.995 || offC) ? spot + '、圖片全白處' : '圖片全白處'));
+    text('sub-direct-src', SRC);
     text('ro-diffuser', nits(st.spotPeakNits));
     text('ro-diffuser-avg', nits(st.diffuserNits));
     text('ro-sampling', num(st.coverX, 2));
@@ -1254,15 +1427,15 @@
     if (compare) {
       noteB = state.mapMode === 'mirror' ? '原圖，照這個接法左右相反。' : '原圖。放開就回到模擬的畫面。';
     } else if (faceUp) {
-      noteB = '面板正面朝上，螢幕的光進不了光纖，這裡不會亮出圖。';
+      noteB = '螢幕正面朝上，它的光進不了光纖，這裡不會亮出圖。';
       if (e > 1.05) noteB += '畫面已調亮 ' + eText + ' 倍，看到的是房間的光。';
     } else if (e > 1.05) {
       noteB = '畫面已調亮 ' + eText + ' 倍，實際暗很多。';
       if (lastOut && lastOut.ambientShare > 0.5) noteB += '現在畫面大多是房間的光，把環境亮度調低才看得出光纖的光。';
     } else if (state.diffuser) {
-      noteB = '照實際比例。描圖紙上最亮約 ' + nits(st.spotPeakNits * fillC) + ' nits（' + (noImg ? '板子中央' : '圖片全白處') + '）。';
+      noteB = '照實際比例。描圖紙上最亮約 ' + nits(st.spotPeakNits * dotRel) + ' nits（' + (bOn && sep ? '沒被擋光片擋到的地方' : (noImg ? spot : '圖片全白處')) + '）。';
     } else if (sep) {
-      noteB = '照實際比例。板子中央的亮點約 ' + nits(dotNits) + ' nits' + (noImg ? '。' : '（圖片全白處）。');
+      noteB = '照實際比例。' + (bOn ? '沒被擋光片擋到的地方，亮點最亮約 ' : spot + '的亮點約 ') + nits(dotNits) + ' nits' + (noImg ? '。' : '（圖片全白處）。');
     } else {
       noteB = '照實際比例。每個亮點約 ' + nits(st.directNits) + ' nits（圖片全白處）。';
     }
@@ -1276,9 +1449,9 @@
       for (var q = 0; q < fb.n; q++) {
         if (Math.abs(fb.x[q] - state.panelCx) > hx || Math.abs(fb.y[q] - state.panelCy) > hy) open++;
       }
-      var sf = '螢幕朝上，你看得到圖。可是朝著光纖的是面板的背面，螢幕的光進不了光纖，B 板不會亮出圖。';
+      var sf = '螢幕朝上，你看得到圖。可是朝著光纖的是螢幕的背面，螢幕的光進不了光纖，B 板不會亮出圖。';
       if (open > 0) {
-        sf += '有 ' + int(open) + ' 根光纖沒被面板蓋到，' +
+        sf += '有 ' + int(open) + ' 根光纖沒被螢幕蓋到，' +
           (state.ambient > 0 ? '它們只透出一點房間的光。' : '房間是暗的，它們也不亮。');
       }
       sf += '按「翻面蓋上去」，B 板才會亮。下面三行和讀數，講的都是蓋上去之後的情況。';
@@ -1322,7 +1495,12 @@
       else if (rIn > 0.5) s1 += sizeNote('');
     }
     if (sep && noImg) {
-      s1 = '現在沒有圖片。相鄰的光纖往上看到的幾乎是同一塊光源，所以 B 板上只有慢慢變化的明暗。';
+      // 有擋光片、又是直接看端面：模擬畫的是整個收光圓錐的平均。短光纖會保住光線的角度，實物的影子邊緣比這裡清楚得多（說明區「沒有算的」）。
+      s1 = (cardOut ? '圖片抽出來了。' : '現在沒有圖片。') + '每根光纖收進偏離正上方 ' + num(st.thetaDeg, 0) + '° 以內的光，' +
+        (bOn ? '相鄰的光纖看到的差不多，所以影子的邊緣是漸層的。' + (state.diffuser ? '' : '直接看端面、光纖又短時，實物的邊緣清楚得多。')
+          : '相鄰的光纖看到的幾乎是同一塊光源，所以 B 板上只有慢慢變化的明暗。');
+    } else if (cardPart) {
+      s1 = '圖片只插了一部分：沒被它蓋到的光纖直接看到光源。' + s1;
     }
     text('msg-sampling', s1);
 
@@ -1342,11 +1520,13 @@
     }
     // 糊是哪裡來的：面板離端面的距離、描圖紙離端面的距離，還是光纖本身的粗細。挑佔最多的講，另一個也不小就一起講。
     var gTerm = blurIn * blurIn - st.coreD * st.coreD, hTerm = blurD * blurD - blurIn * blurIn, cTerm = st.coreD * st.coreD;
+    // 光源比收光圓錐小的時候，打得到光源的光線比較平行，圖片上的一個點攤得比圓錐小（physics.blurDiameter 的 slopeMax）
+    var narrowL = sep && st.lightNarrow ? '；光源小，光線比較平行，攤得不大' : '';
     var why;
     if (hTerm >= gTerm && hTerm >= cTerm) {
       why = '描圖紙離端面 ' + num(state.diffDist, 1) + ' mm' + (gTerm > 0.5 * hTerm ? '、' + PIC + '離端面 ' + num(state.gap, 1) + ' mm' : '');
     } else if (gTerm >= cTerm) {
-      why = PIC + '離端面 ' + num(state.gap, 1) + ' mm' + (hTerm > 0.5 * gTerm ? '、描圖紙離端面 ' + num(state.diffDist, 1) + ' mm' : '');
+      why = PIC + '離端面 ' + num(state.gap, 1) + ' mm' + narrowL + (hTerm > 0.5 * gTerm ? '、描圖紙離端面 ' + num(state.diffDist, 1) + ' mm' : '');
     } else {
       why = '光纖的纖芯有 ' + num(st.coreD, 1) + ' mm 粗';
     }
@@ -1374,12 +1554,30 @@
     if (noImg) {
       var bl0 = blockNow();
       if (sep) {
-        s2 = '沒有圖片，B 板只有明暗的差別。';
+        s2 = (cardOut ? '圖片抽出來了' : '沒有圖片') + '，B 板只有明暗的差別。';
         if (bl0) {
-          // 影子的邊緣糊多寬：一根光纖在擋光片的高度看到的範圍直徑。正下方有沒有全黑：擋光片要比這個範圍寬。
-          var edge = 2 * (st.coreD / 2 + bl0.h * Math.tan(st.thetaDeg * Math.PI / 180)), half = blockHalf().hh;
-          s2 += '擋光片在 ' + num(bl0.h, bl0.h < 10 ? 1 : 0) + ' mm 高，影子的邊緣會糊開約 ' + num(edge, edge < 10 ? 1 : 0) + ' mm' +
-            (2 * half >= edge ? '；正下方照不到光，影子中間是全黑的。' : '。擋光片比這個寬度窄，正下方還看得到一部分光源，影子中間不會全黑。');
+          // 影子的邊緣糊多寬：一根光纖在擋光片的高度看到的範圍直徑 2(a + h·tanθa)。只有光源把那裡的收光圓錐填滿時才是這個數；
+          // 光源比圓錐小的時候，影子的大小和邊緣是光源的大小決定的。
+          // 正下方有沒有全黑：直接追光線算擋光片正下方那一點（房間的光不算），等於 0 才是全黑。
+          var tanA = Math.tan(st.thetaDeg * Math.PI / 180), aC = Math.max(1e-6, st.coreD / 2);
+          var edge = 2 * (st.coreD / 2 + bl0.h * tanA), half = blockHalf().hh;
+          var under = shadowAt(bl0.cx, bl0.cy, aC, true), open0 = shadowAt(bl0.cx, bl0.cy, aC, false);
+          s2 += '擋光片在 ' + num(bl0.h, bl0.h < 10 ? 1 : 0) + ' mm 高。';
+          if (open0 < 0.002) {
+            s2 += '它的下方本來就照不到光源，看不出影子。';
+          } else {
+            if (open0 >= 0.995) {
+              s2 += (state.diffuser ? '影子的邊緣會糊開約 ' : '照整個收光圓錐平均，影子的邊緣糊開約 ') + num(edge, edge < 10 ? 1 : 0) + ' mm。';
+            } else {
+              s2 += '光源沒有填滿這裡的收光圓錐，影子的大小和邊緣改由光源的大小決定。';
+            }
+            if (under <= 0.002) {
+              // 全黑的那一塊（本影）至少要有一個洞距寬，才真的有光纖是全黑的
+              s2 += half - edge / 2 >= Math.max(st.pitchX, st.pitchY) / 2 ? '正下方照不到光，影子中間是全黑的。' : '正下方幾乎照不到光，影子中間接近全黑。';
+            } else {
+              s2 += '正下方還收得到沒擋時 ' + pct(under / open0) + '% 的光，影子中間不會全黑。';
+            }
+          }
         } else {
           s2 += '放一片擋光片，就看得到影子。';
         }
@@ -1404,8 +1602,9 @@
 
     // 亮度。直接看比的是每個亮點；描圖紙比的是紙上最亮的地方，和紙反射房間燈光的亮度。
     // 光源和圖片分開時，最亮的是板子中央的光纖（它們看到的光源最多）：亮度要再乘上光源填滿收光圓錐的比例。
-    var s3, peak = st.spotPeakNits * fillC, amb = st.diffuserAmbientNits;
-    var whiteAt = noImg ? '板子中央' : (sep && fillK < 0.995 ? '板子中央、圖片全白處' : '圖片全白處');
+    var s3, peak = st.spotPeakNits * dotRel, amb = st.diffuserAmbientNits;
+    var whiteAt = noImg ? spot : (sep && (fillK < 0.995 || offC) ? spot + '、圖片全白處' : '圖片全白處');
+    if (sep && bOn) whiteAt = '沒被擋光片擋到的地方';
     if (state.diffuser) {
       var ratio = amb > 0 ? peak / amb : Infinity;
       s3 = '描圖紙上最亮約 ' + nits(peak) + ' nits（' + whiteAt + '）';
@@ -1422,9 +1621,9 @@
         if (ratio < 3) s3 += '這是照理想霧面算的，實際的紙正面看會亮一些，先拿一張試。';
       }
     } else {
-      s3 = sep
-        ? '直接看端面：' + whiteAt + '的亮點約 ' + nits(dotNits) + ' nits，是光源的 ' + pct(st.directRel * fillC) + '%。'
-        : '直接看端面：圖片全白的地方，每個亮點約 ' + nits(st.directNits) + ' nits，是面板的 ' + pct(st.directRel) + '%。';
+      s3 = !sep ? '直接看端面：圖片全白的地方，每個亮點約 ' + nits(st.directNits) + ' nits，是螢幕的 ' + pct(st.directRel) + '%。'
+        : (noLight ? '直接看端面：光纖收不到光源的光，亮點只有房間透進來的約 ' + nits(dotNits) + ' nits。'
+          : '直接看端面：' + (bOn ? whiteAt + '，亮點最亮約 ' : whiteAt + '的亮點約 ') + nits(dotNits) + ' nits，是光源的 ' + pct(st.directRel * dotRel) + '%。');
       if (solid) {
         // 立體畫面：照鏡頭現在的位置，數有多少亮點因為視線太斜而變暗。
         if (behind) {
@@ -1458,15 +1657,26 @@
     if (sep) {
       var hsT = num(st.lightHs, st.lightHs < 10 ? 1 : 0), fpT = num(st.lightFootprintD, st.lightFootprintD < 10 ? 1 : 0);
       var s4 = '光源在 ' + hsT + ' mm 高，每根光纖往上看到直徑 ' + fpT + ' mm 的範圍。';
-      if (st.lightFillCenter < 0.02 && st.lightFillCornerMax < 0.02) {
-        s4 += '光源沒有在板子上方，光纖幾乎收不到它的光，B 板只剩房間的光。';
+      // 「看到幾成」的寫法：0 就直接說看不到
+      var sees = function (v) { return v < 0.0005 ? '完全看不到光源' : '只看到 ' + pct(v) + '%'; };
+      var even = false;
+      if (!st.lightOver) {
+        s4 += '光源沒有在板子上方，光纖收不到它的光，B 板只剩房間的光。';
+      } else if (fillM < 0.02) {
+        s4 += '光源很小，就算在它正下方，也只佔收光圓錐的 ' + pct(fillM) + '%。每根光纖收到的光很少，B 板很暗。';
       } else if (st.lightFillCorner >= 0.995 && st.lightFillCenter >= 0.995) {
+        even = true;
         s4 += '整塊板子的光纖看到的全是光源，B 板的亮度是均勻的。';
+      } else if (offC) {
+        s4 += '光源偏向一邊：最靠近光源的光纖看到 ' + pct(fillM) + '%（亮點最亮約 ' + nits(dotNits) + ' nits），板子中央' + sees(st.lightFillCenter) +
+          '，最暗的角落' + sees(st.lightFillCorner) + '。離光源遠的那一側比較暗。';
       } else if (st.lightFillCenter >= 0.995) {
-        s4 += '板子中央的光纖看到的全是光源，角落的只看到 ' + pct(st.lightFillCorner) + '%，所以 B 板四周比較暗。';
+        s4 += '板子中央的光纖看到的全是光源，角落的' + sees(st.lightFillCorner) + '，所以 B 板四周比較暗。';
       } else {
-        s4 += '連板子中央的光纖也只有 ' + pct(st.lightFillCenter) + '% 看到光源，角落 ' + pct(st.lightFillCorner) + '%。整塊 B 板變暗，四周更暗；把光源拉近或換大一點會比較亮。';
+        s4 += '連板子中央的光纖也' + sees(st.lightFillCenter) + '，角落' + sees(st.lightFillCorner) + '。整塊 B 板變暗，四周更暗；把光源拉近或換大一點會比較亮。';
       }
+      // 模擬畫的是整個收光圓錐的平均。短光纖會保住光線的角度：直接看端面時，從正前方遠一點看，看到的是圓錐中間那一小束，四周不會暗這麼多。
+      if (!even && st.lightOver && fillM >= 0.02 && !state.diffuser) s4 += '直接看端面時，站遠一點看，四周不會這麼暗。';
       text('msg-light', s4);
     }
     keepScroll(verdictBox, verdictH);
@@ -1497,6 +1707,8 @@
       ps.wantRows = mc.maxRows;
     }
     PRESET_KEYS.forEach(function (k) { state[k] = ps[k]; });
+    // 情境按鈕不播換圖的動畫：卡片直接插到底（影子實驗是空的卡槽）
+    state.cardIn = 1; cardImg = state.img; swap.active = swap.pending = false;
     resetView();
     syncTouch();
     markAll();
@@ -1505,6 +1717,7 @@
   function matchesPreset(name) {
     var ps = presetState(name), mc = cache.max;
     if ((name === 'shadow') !== (state.img === 'none')) return false;
+    if (state.img !== 'none' && separate() && !cardWanted()) return false;        // 圖片抽出來了，就不是那個情境
     for (var i = 0; i < PRESET_KEYS.length; i++) {
       var k = PRESET_KEYS[i], want = ps[k];
       if (k === 'wantCols' && want > 1000) want = mc.maxCols;
@@ -1604,10 +1817,13 @@
 
   function selectImage(id) {
     if (!getSource(id)) return;
-    if (id !== 'none') imgBefore = '';
+    if (id !== 'none') { imgBefore = ''; lastImg = id; }
+    // 同一張又按一次：內容沒變（上傳新的檔案除外），卡片也好好插著，就不用抽換
+    var same = id === state.img && id === cardImg && id !== 'upload' && !swap.pending;
     state.img = id;
     text('msg-image', '');
-    mark('raster');
+    if (same) { if (separate() && id !== 'none' && !cardWanted()) setCard(1); else mark(); return; }
+    changeCard(true);
   }
 
   // 使用者點了縮圖：之前還在讀的上傳檔就不算數了。
@@ -1648,7 +1864,13 @@
         if (name === 'panelFace') { setFace(v, true); return; }
         state[name] = v;
         if (name === 'stageMode') { applyStageMode(); markAll(); return; }
-        if (name === 'lightMode') { state.panelFace = 'down'; flip.active = false; markAll(); return; }
+        if (name === 'lightMode') {
+          state.panelFace = 'down'; flip.active = false;
+          // 換成螢幕：螢幕放在原本卡槽的位置。換回分開：圖片插到底。
+          cardImg = state.img; swap.active = swap.pending = false; state.cardIn = 1;
+          if (v === 'screen') { state.panelCx = state.lightCx; state.panelCy = state.lightCy; clampPanel(); }
+          markAll(); return;
+        }
         if (name === 'blockShape') { clampBlock(); mark('sample'); return; }
         if (name === 'orient') {
           // 板子轉向：面板跟著一起轉，位置照比例換過去。
@@ -1805,10 +2027,16 @@
       mark('raster');
     });
     $('panelCenter').addEventListener('click', function () {
+      if (separate()) { setCard(1); return; }             // 分開模式這一顆是「插到底」
       state.panelCx = cache.size.W / 2;
       state.panelCy = cache.size.H / 2;
       mark('sample');
     });
+    // 卡槽：抽出／插入（工具列和控制欄各一顆）
+    $('cardBtn').addEventListener('click', function () { setCard(); });
+    $('cardBtn2').addEventListener('click', function () { setCard(); });
+    // 工具列上的「放擋光片／拿掉擋光片」
+    $('blockBtn').addEventListener('click', function () { state.blockOn = !state.blockOn; clampBlock(); mark('sample'); });
 
     // 圖片上傳與拖放
     $('imgFile').addEventListener('change', function (e) {
@@ -1922,6 +2150,8 @@
   function start(saved) {
     state = restore(saved);
     flip.active = false;
+    cardImg = state.img; swap.active = swap.pending = false;
+    if (state.img !== 'none') lastImg = state.img;
     if (started) { applyStageMode(); markAll(); return; }
     started = true;
     el.canvasA = $('canvasA');
@@ -1947,6 +2177,9 @@
       patch = patch || {};
       Object.keys(patch).forEach(function (k) { state[k] = patch[k]; });
       if (patch.panelFace !== undefined) flip.active = false;         // 直接改狀態不做翻面動畫
+      if (patch.img !== undefined || patch.cardIn !== undefined || patch.lightMode !== undefined) {
+        cardImg = state.img; swap.active = swap.pending = false;       // 也不做換圖的動畫
+      }
       if (patch.stageMode !== undefined) applyStageMode();
       if (patch.cols !== undefined && patch.wantCols === undefined) state.wantCols = patch.cols;
       if (patch.rows !== undefined && patch.wantRows === undefined) state.wantRows = patch.rows;
@@ -1963,6 +2196,13 @@
     // 螢幕的光現在進不進得了光纖；翻面動畫做到哪了（沒在翻就是 null）。
     isLit: isLit,
     flipProgress: function () { return flip.active ? { p: flip.p, to: flip.to } : null; },
+    // 卡槽：setCard(1) 插到底、setCard(0) 抽出來、不給就切換；cardBusy() 卡片是不是正在自己滑（按鈕或換圖的動畫）；
+    // cardImage() 現在卡片上是哪張圖（'none' = 卡槽是空的）；slot() 卡槽的位置。
+    setCard: setCard,
+    cardBusy: function () { return swap.active || swap.pending; },
+    cardImage: function () { return cardImg; },
+    slot: slotNow,
+    SWAP_MS: SWAP_MS,
     FLIP_MS: FLIP_MS,
     cache: cache,
     perf: perf,

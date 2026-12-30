@@ -217,7 +217,7 @@
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = 'rgba(236,232,228,.72)';
-      ctx.fillText('面板背面', x + w / 2, y + h / 2);
+      ctx.fillText('螢幕的背面', x + w / 2, y + h / 2);
     }
     ctx.restore();
   }
@@ -321,6 +321,7 @@
     }
 
     var hot = scene.hot || '';
+    drawSlot(ctx, scene, t, cw, ch, dpr, hot === 'panel');
     if (pn && mode === 'flip') {
       drawFlipping(ctx, scene, t, dpr, angle);
     } else if (pn) {
@@ -345,11 +346,17 @@
       ctx.lineWidth = Math.max(1.5, (hotP ? 2.5 : 1.5) * dpr);
       ctx.strokeStyle = hotP ? 'rgba(255,255,255,.95)' : 'rgba(255,255,255,.62)';
       ctx.strokeRect(px, py, pw, ph);
+      if (scene.slot) {
+        // 卡片左邊的把手
+        var tabL = 14 * s, tabW = Math.min(36, pn.h * 0.6) * s;
+        ctx.fillStyle = hotP ? 'rgba(232,228,216,.98)' : 'rgba(207,202,187,.9)';
+        ctx.fillRect(px - tabL, py + ph / 2 - tabW / 2, tabL, tabW);
+      }
       if (mode === 'up') {
         // 標籤貼在面板看得到的那一塊的左上角；畫布太窄放不下長的那句，就用短的。
         var lx = Math.max(px, 0) + 8 * dpr, ly = Math.max(py, 0) + 8 * dpr;
         var room = Math.min(px + pw, cw) - lx - 8 * dpr;
-        var long = '正面朝上：光纖被面板的背面擋住';
+        var long = '正面朝上：光纖被螢幕的背面擋住';
         ctx.save();
         ctx.font = '500 ' + Math.round(13 * dpr) + 'px ' + FONT;
         var fits = ctx.measureText(long).width + 14 * dpr <= room;
@@ -361,6 +368,37 @@
     drawLightFrame(ctx, scene, t, cw, ch, dpr, hot === 'light');
     outline(ctx, t, scene, dpr);
     return { visible: visible, vector: vector, mode: mode, angle: angle, backAlpha: backAlpha };
+  }
+
+  // 卡槽（光源和圖片分開時）：兩條軌道夾住圖片的上下兩個邊，左端開口、往板子左邊外面多伸一段，右端有擋片。
+  // 卡片只能沿著它左右滑；抽出來以後卡片在板子左邊外面（畫布外），這時在板子左緣畫一個箭頭和說明。
+  function drawSlot(ctx, scene, t, cw, ch, dpr, hot) {
+    var sl = scene.slot;
+    if (!sl) return;
+    var s = t.scale, o = 2.5 * dpr;
+    var x0 = t.ox + sl.x0 * s, x1 = t.ox + sl.x1 * s, yA = t.oy + sl.y0 * s - o, yB = t.oy + sl.y1 * s + o;
+    ctx.save();
+    ctx.lineCap = 'butt';
+    for (var pass = 0; pass < 2; pass++) {
+      ctx.lineWidth = pass ? Math.max(2, 2.5 * dpr) : Math.max(3.5, 4.5 * dpr);
+      ctx.strokeStyle = pass ? (hot ? 'rgba(232,236,242,1)' : 'rgba(190,196,205,.95)') : 'rgba(0,0,0,.55)';
+      ctx.beginPath();
+      ctx.moveTo(x0, yA); ctx.lineTo(x1, yA); ctx.lineTo(x1, yB); ctx.lineTo(x0, yB);       // 上面的軌道、右端的擋片、下面的軌道（左端開口）
+      ctx.stroke();
+    }
+    // 卡片抽出來了（或卡槽是空的）：在板子左緣寫一張小名牌
+    var text = sl.empty ? '卡槽是空的' : (sl.in <= 0 ? '圖片抽出來了' : '');
+    if (text) {
+      ctx.font = '500 ' + Math.round(13 * dpr) + 'px ' + FONT;
+      var tw = ctx.measureText(text).width + 14 * dpr, th = 24 * dpr;
+      var tx = Math.max(2 * dpr, Math.min(t.ox + 4 * dpr, cw - tw - 2 * dpr)), ty = Math.max(2 * dpr, Math.min((yA + yB) / 2 - th / 2, ch - th - 2 * dpr));
+      ctx.fillStyle = 'rgba(190,196,205,.95)';
+      ctx.fillRect(tx, ty, tw, th);
+      ctx.fillStyle = '#14151a';
+      ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+      ctx.fillText(text, tx + 7 * dpr, ty + 5 * dpr);
+    }
+    ctx.restore();
   }
 
   // 擋光片的半寬、半高（mm）：長條的短邊是長邊的 1/5。
@@ -600,7 +638,7 @@
       drawPanelImage(ctx, scene, t, 1, mirror ? scene.W : 0);
       ctx.restore();
       // 貼到立體畫面的 B 板上時不寫字（scene.noTag）：字會跟著板子變得很小，說明改放在板子外面。
-      if (!scene.noTag) tag(ctx, mirror ? '原圖（照這個接法，左右相反）' : '面板上的原圖', cx0 + 8 * dpr, cy0 + 8 * dpr, dpr);
+      if (!scene.noTag) tag(ctx, mirror ? '原圖（照這個接法，左右相反）' : (scene.mode === 'separate' ? '圖片的原圖' : '螢幕上的原圖'), cx0 + 8 * dpr, cy0 + 8 * dpr, dpr);
       outline(ctx, t, scene, dpr);
       return res;
     }
@@ -823,6 +861,16 @@
         }
       }
     }
+    // 卡槽的軌道（從側面看到的是遠的那一條）：圖片那一層上下各一條細線（夾住卡片的兩片唇），右端到擋片為止。
+    // 卡片抽出來以後軌道還在，只是中間空了。
+    var slot = sepMode && !noFilm ? scene.slot : null, railSpan = slot ? spanOf(slot.x0, slot.x1 + 2.6, slot.y0, slot.y1) : null;
+    if (railSpan) {
+      ctx.fillStyle = 'rgba(174,180,189,.9)';
+      ctx.fillRect(railSpan[0], yE - 7, railSpan[1] - railSpan[0], 2);
+      ctx.fillRect(railSpan[0], yE + 5, railSpan[1] - railSpan[0], 2);
+      var stopX = xc + (slot.x1 - X0) * s;
+      if (stopX >= 0 && stopX <= w) ctx.fillRect(stopX, yE - 7, Math.max(2, 2.6 * s), 14);
+    }
     // 這根光纖的正上方是不是面板的背面（收光的圓錐畫成灰色：那個範圍裡沒有光）。
     function blocked(xpx) { return faceUp && covered && xpx >= pL && xpx <= pR; }
     var GREY = '176,176,184';
@@ -1007,16 +1055,16 @@
       var li = scene.light, hsT = li ? (li.hs < 10 ? fmt(li.hs, 1) : fmt(li.hs, 0)) : '';
       put(liSpan ? (narrow ? '光源　離光纖 ' + hsT + ' mm' : '光源　離光纖端面 ' + hsT + ' mm（高度是示意，中間省略）') : '這一排的上方沒有光源', 8, yLight + 21, 'left', '#ffe6a8');
       if (bl && blockHigh) put(blSpan ? '擋光片　離光纖端面 ' + fmt(bl.h, 1) + ' mm' + (narrow ? '' : '（高度是示意）') : '擋光片不在這一排的上方', w - 8, yBlockHi + 3, 'right');
-      if (!noFilm) put(covered ? '圖片（透明片）' : '這一排沒有被圖片蓋到', 8, yE - 13, 'left');
-      else put('沒有圖片：光直接照到光纖', 8, yE - 2, 'left');
+      if (!noFilm) put(covered ? (slot ? '圖片（透明片，插在卡槽裡）' : '圖片（透明片）') : (slot ? '卡槽：這一排沒有被圖片蓋到' : '這一排沒有被圖片蓋到'), 8, yE - 16, 'left');
+      else put(scene.slot ? '卡槽是空的：光直接照到光纖' : '沒有圖片：光直接照到光纖', 8, yE - 2, 'left');
     } else {
-      put(!covered ? '這一排沒有被面板蓋到' : (faceUp ? (narrow ? '面板正面朝上，背面擋住光纖' : '發光面板（正面朝上，朝著光纖的是背面）') : '發光面板（發光面朝下）'), 8, yE - 7, 'left');
+      put(!covered ? '這一排沒有被螢幕蓋到' : (faceUp ? (narrow ? '螢幕正面朝上，背面擋住光纖' : '螢幕（正面朝上，朝著光纖的是背面）') : '螢幕（發光面朝下）'), 8, yE - 7, 'left');
     }
     if (bl && !blockHigh) put(blSpan ? '擋光片　離端面 ' + fmt(bl.h, 1) + ' mm' : '擋光片不在這一排的上方', w - 8, Math.max(yE + 12, yBlock - 12), 'right');
     // 間隙
     if (!noFilm) {
       if (g > 0) dimV(ctx, 14, yE, yA);
-      put((sepMode ? '圖片離端面 ' : '間隙 ') + fmt(g, 1) + ' mm', 24, Math.max(yE + 22, (yE + yA) / 2), 'left');
+      put((sepMode ? (covered ? '圖片離端面 ' : '卡槽離端面 ') : '間隙 ') + fmt(g, 1) + ' mm', 24, Math.max(yE + 22, (yE + yA) / 2), 'left');
     }
     // 收光範圍
     var fpText = noFilm ? '收光的圓錐，往上一直張開到光源' : '收光範圍 ' + fmt(2 * (a + g * tanT), 1) + ' mm' + (midBlocked ? '（被背面擋住）' : '');

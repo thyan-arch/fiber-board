@@ -60,6 +60,17 @@
  *   收光光錐（setCones）：有圖片時，靠鏡頭那一排各畫一個到圖片為止的小圓錐；另外挑兩根（板子中央或擋光片正下方的那根、靠鏡頭的角落那根）
  *   把圓錐一路畫到光源：在光源上圈出的圓，落在光源裡的部分塗黃色、外面只有外框，被擋光片擋掉的部分塗深色。
  *
+ * 圖片卡槽（SPEC-3D.md 第 12 節）：光源和圖片分開時，圖片是一張卡片，插在光源下方的卡槽裡。
+ *   setPanel 多一個欄位：card = { xIn, xOut, locked, snapIn, snapOut } 或 null。
+ *     xIn、xOut = 卡片插到底、完全抽出時的左緣（板子座標，mm）；panel.x 就在這兩個數字之間。
+ *     locked = true：卡片正在自己滑（app 在播換圖的動畫），這時抓不到。snapIn、snapOut：離兩頭這麼近（mm）就吸過去。
+ *   有 card 時，圖片只能沿卡槽（X 方向）滑：抓著它左右拖就是抽出、插入，回報 callbacks.onCardIn(插進去幾成 0–1)，不再回報 onPanelMove。
+ *   從側面看上下拖還是改 gap（整副卡槽和光源一起升降）。卡槽的軌道也抓得到（只能調高低），卡槽是空的時候就抓它。
+ *   卡槽：兩條沿 X 的軌道夾住卡片靠觀眾、遠離觀眾的兩個邊，左端開口、往板子左邊外面多伸一段，右端有擋片。
+ *   支架：兩根立柱站在 A 板後面的桌上，上面伸出橫臂托住光源、下面伸出橫臂托住卡槽，看得出是一組（取代原本的吊線）。
+ *   支架和軌道是示意，抓不到（軌道除外），也不擋拖曳。
+ *   卡槽是空的（panel.hidden）時，從側面把光源往下拖到卡槽以後，繼續往下會把整組一起壓下去（gap 跟著變小），拉回來卡槽就回到原本的高度。
+ *
  * 直接操作（SPEC-3D.md 第 8 節）：按住面板就能拖，放開就停在那裡。
  *   鏡頭從上往下看（俯角大於 35°）：在水平面上移動。
  *   鏡頭從側面看（俯角 35° 以內）：在面向鏡頭的垂直面上移動，上下 = 面板離光纖的距離，左右 = 沿畫面的水平方向。
@@ -88,7 +99,16 @@
   var LIGHT_MAX = 300;        // 光源最遠可以離圖片多遠
   var LAMP_T = 7, LAMP_BEZEL = 4;  // 燈板的厚度、發光面四周的邊框
   var BLOCK_T = 1.6;          // 擋光片的厚度
-  var WIRE_LEN = 420;         // 吊著光源的線往上畫多長（示意）
+  var SKIRT_H = 26;           // 光源下緣那圈往下照的光暈有多高（示意：一眼看得出這塊板子朝下發光）
+  // 卡槽與卡片（SPEC-3D 第 12 節）
+  var CARD_TAB_L = 14, CARD_TAB_W = 36;   // 卡片左邊那一小段把手（伸出去多長、多寬）
+  var CARD_RIM = 2.2;                     // 卡片四周那圈細邊框的寬度
+  var RAIL_OFF = 1.7;                     // 軌道的外壁中心離卡片的邊多遠
+  var RAIL_W = 2.6, RAIL_H = 7;           // 軌道外壁的厚度、高度
+  var RAIL_LIP = 4.2;                     // 軌道上下兩片夾住卡片的唇有多寬
+  var RAIL_GRIP = 12;                     // 卡片完全抽出時，右緣還留在軌道裡多長（軌道往左多伸的那一段）
+  var POST_R = 2.6;                       // 支架立柱的半徑
+  var POST_BACK = 16;                     // 立柱站在光源、卡槽、A 板外框的後面多遠
   var GHOST_PITCH = 32;       // 鏡頭往下看超過這個角度（度）、又在光源上方：光源變成半透明的框，要抓它就抓邊框
   var TALL_SEG = 48;          // 畫到光源的大圓錐，一圈切幾段
   var GAP_SHOW_MIN = 0.4;     // 畫的時候螢幕和板面至少留這麼一點縫（gap = 0 時才不會兩個面疊在一起閃）
@@ -553,7 +573,8 @@
     // 可以用 Tab 移到畫面上，再用鍵盤移動面板（外框由頁面的樣式表畫：canvas:focus-visible）。
     canvas.tabIndex = 0;
     canvas.setAttribute('role', 'application');
-    canvas.setAttribute('aria-label', '立體實驗區：A 板、A 板上方的光源、圖片和擋光片、光纖和 B 板。拖曳空白處可以轉動鏡頭。按住光源、圖片或擋光片可以拖：從上面看是平移，從側面看時上下拖是調整它的高度。' +
+    canvas.setAttribute('aria-label', '立體實驗區：A 板、A 板上方的光源、插在卡槽裡的圖片和擋光片、光纖和 B 板。拖曳空白處可以轉動鏡頭。按住光源、圖片或擋光片可以拖：從上面看是平移，從側面看時上下拖是調整它的高度。' +
+      '圖片是卡槽裡的卡片，只能左右滑：往左是抽出，往右是插入。' +
       '鍵盤：方向鍵移動最後抓過的那一樣東西 1 毫米，加 Shift 是 10 毫米；Page Up、Page Down 調高低。');
     var prevPos = container.style.position;
     if (root.getComputedStyle && root.getComputedStyle(container).position === 'static') container.style.position = 'relative';
@@ -588,7 +609,7 @@
       labelLayer.appendChild(line); labelLayer.appendChild(dot); labelLayer.appendChild(chip);
       LABELS[key] = { line: line, dot: dot, chip: chip, main: main, sub: sub, text: '', subText: '', w: 0, h: 0, shown: false };
     }
-    ['a', 'panel', 'fiber', 'b', 'dist', 'distL', 'distB'].forEach(makeLabel);
+    ['a', 'panel', 'lamp', 'fiber', 'b', 'dist', 'distL', 'distB'].forEach(makeLabel);
     // 距離標示：一條垂直的尺寸線，兩端各一條小橫線，旁邊是數字。三樣東西各一組：
     //   dist = 圖片（或面板）離光纖端面多遠、distL = 光源離圖片多遠、distB = 擋光片離光纖端面多遠。
     // 名牌前面那個上下箭頭，只有在「現在這個角度可以上下拖」時才出現。
@@ -628,6 +649,10 @@
     flowNote.setAttribute('data-s3d-flow', '');
     flowNote.style.cssText = 'position:absolute;left:8px;top:8px;max-width:calc(100% - 16px);color:rgba(236,232,228,.86);' +
       'background:rgba(12,11,13,.6);padding:3px 8px;border-radius:4px;';
+    // 兩行：光的路線；黃色圓錐是什麼（有畫圓錐時才出現）
+    var flowLine = doc.createElement('div'), coneLine = doc.createElement('div');
+    coneLine.style.cssText = 'color:#ffd98a;display:none;';
+    flowNote.appendChild(flowLine); flowNote.appendChild(coneLine);
     labelLayer.appendChild(flowNote);
 
     var isGL2 = !!renderer.capabilities.isWebGL2;
@@ -718,13 +743,20 @@
       lensRing: keep(new THREE.MeshStandardMaterial({ color: 0x70757d, roughness: 0.35, metalness: 0.5 })),
       screen: keep(new THREE.MeshBasicMaterial({ map: screenTex, toneMapped: false })),
       // 圖片（透明片）：兩面都看得到圖，稍微透明；邊緣一圈淡淡的線
-      film: keep(new THREE.MeshBasicMaterial({ map: screenTex, toneMapped: false, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })),
+      // 透明片：看得出是透光的（底下的洞和光纖端面隱約透出來）
+      film: keep(new THREE.MeshBasicMaterial({ map: screenTex, toneMapped: false, side: THREE.DoubleSide, transparent: true, opacity: 0.74 })),
       filmEdge: keep(new THREE.LineBasicMaterial({ color: 0xe8e4da, transparent: true, opacity: 0.85 })),
+      // 卡片的邊框和把手、卡槽的軌道、架著光源和卡槽的支架（都是示意，不擋光）
+      cardFrame: keep(new THREE.MeshStandardMaterial({ color: 0xcfcabb, roughness: 0.55, metalness: 0.05, emissive: 0x3a382f })),
+      rail: keep(new THREE.MeshStandardMaterial({ color: 0xaeb4bd, roughness: 0.4, metalness: 0.35, emissive: 0x1d1f23 })),
+      stand: keep(new THREE.MeshStandardMaterial({ color: 0x7e848d, roughness: 0.45, metalness: 0.4, emissive: 0x131417 })),
+      // 光源下緣那圈往下照的光暈（往下淡掉）
+      skirt: keep(new THREE.MeshBasicMaterial({ color: 0xffe9b8, vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.62,
+        depthWrite: false, toneMapped: false, side: THREE.DoubleSide })),
       // 光源（燈板）：外殼從上面往下看時會變成半透明（lampBody.opacity 每次重畫時調），朝下的那一面是發光面
       lampBody: keep(new THREE.MeshStandardMaterial({ color: 0x6c717a, roughness: 0.5, metalness: 0.2, transparent: true, opacity: 1, emissive: 0x16171a })),
       lampFace: keep(new THREE.MeshBasicMaterial({ color: 0xfff6e0, toneMapped: false })),
       lampEdge: keep(new THREE.LineBasicMaterial({ color: 0xcfd2d8, transparent: true, opacity: 0.8 })),
-      wire: keep(new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.7 })),
       // 擋光片：深色不透光；邊緣一圈淺色的線，暗房裡才看得到它在哪
       block: keep(new THREE.MeshStandardMaterial({ color: 0x0c0c0e, roughness: 0.9, metalness: 0, emissive: 0x050506 })),
       blockEdge: keep(new THREE.LineBasicMaterial({ color: 0xa9abb3, transparent: true, opacity: 0.85 })),
@@ -768,9 +800,9 @@
     // ---------- 群組
     var deskGroup = new THREE.Group(), aGroup = new THREE.Group(), bGroup = new THREE.Group();
     var paperGroup = new THREE.Group(), panelGroup = new THREE.Group(), fiberGroup = new THREE.Group();
-    var lightGroup = new THREE.Group(), blockGroup = new THREE.Group();
-    lightGroup.visible = false; blockGroup.visible = false;
-    scene.add(deskGroup, aGroup, bGroup, paperGroup, fiberGroup, panelGroup, blockGroup, lightGroup);
+    var lightGroup = new THREE.Group(), blockGroup = new THREE.Group(), slotGroup = new THREE.Group();
+    lightGroup.visible = false; blockGroup.visible = false; slotGroup.visible = false;
+    scene.add(deskGroup, aGroup, bGroup, paperGroup, fiberGroup, slotGroup, panelGroup, blockGroup, lightGroup);
     var bFrontMesh = null;
 
     // 把群組裡的東西清掉（幾何跟著丟，材質是共用的不丟）。
@@ -1042,6 +1074,7 @@
       if (which === rimWhich) return;
       rimWhich = which;
       rimOn = which === 'film';
+      M.rail.emissive.setHex(which === 'rail' ? 0x7a6426 : 0x1d1f23);        // 抓著軌道（調整卡槽的高度）
       if (rimMesh) rimMesh.visible = rimOn;
       if (rimLamp) rimLamp.visible = which === 'light';
       if (rimBlock) rimBlock.visible = which === 'block';
@@ -1069,6 +1102,18 @@
       var lg = new THREE.BufferGeometry(), y = PANEL_T / 2 + 0.25, hw = w / 2, hh = h / 2;
       lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-hw, y, -hh, hw, y, -hh, hw, y, hh, -hw, y, hh]), 3));
       panelGroup.add(new THREE.LineLoop(lg, M.filmEdge));
+      // 卡片：四周一圈細邊框（壓在透明片的邊上），左邊多一小段把手。圖片是插在卡槽裡的一張卡片，抓著它左右滑。
+      var fr = Math.min(CARD_RIM, w / 8, h / 8), ft = 1.1, tabW = Math.min(CARD_TAB_W, h * 0.6);
+      var bars = [[w, fr, 0, -(hh - fr / 2)], [w, fr, 0, hh - fr / 2], [fr, h, -(hw - fr / 2), 0], [fr, h, hw - fr / 2, 0]], bi;
+      for (bi = 0; bi < 4; bi++) {
+        var bar = new THREE.Mesh(new THREE.BoxGeometry(bars[bi][0], ft, bars[bi][1]), M.cardFrame);
+        bar.position.set(bars[bi][2], y, bars[bi][3]);
+        panelGroup.add(bar);
+      }
+      var tab = new THREE.Mesh(new THREE.BoxGeometry(CARD_TAB_L, ft, tabW), M.cardFrame);
+      tab.position.set(-hw - CARD_TAB_L / 2 + 0.2, y, 0);
+      tab.name = 'tab';
+      panelGroup.add(tab);
       // 亮邊：比薄片大一圈的薄殼，只畫背面
       var rim = new THREE.ExtrudeGeometry(roundedRect(w + 2 * RIM, h + 2 * RIM, 1 + RIM), { depth: 2.2, bevelEnabled: false, curveSegments: 4, steps: 1 });
       rim.translate(0, 0, -1.1);
@@ -1082,7 +1127,8 @@
 
     // 光源（燈板）。群組的原點在發光面（朝下那一面）的正中央；+X = 板子座標的 x、−Z = 板子座標的 y。
     //   外殼：一塊薄板，四周比發光面多一圈邊框；從上面往下看時會變成半透明（看得到底下的圖片）。
-    //   四個角各一條往上的細線，示意它是吊著的（不會擋到操作，也抓不到）。
+    //   下緣一圈往下照的光暈（往下淡掉，示意）：從上面、從旁邊看，一眼看得出這塊板子朝下發光。
+    //   它由後面的支架托著（placeSlot），和下方的卡槽連成一組。
     var lightSize = { w: 0, h: 0 };
     function buildLight(w, h) {
       clearGroup(lightGroup);
@@ -1099,25 +1145,32 @@
       face.rotateX(Math.PI / 2);                               // 法線朝下
       lightGroup.add(new THREE.Mesh(face, M.lampFace));
       // 外殼下緣一圈發亮的細邊：從上面、從旁邊看，也看得出這一塊朝下的那面在發光
-      var lipH = 1.6, lip = [[bw + 0.4, 0.2], [0.2, bh + 0.4]], li;
+      var lipH = 2.4, lip = [[bw + 0.4, 0.3], [0.3, bh + 0.4]], li;
       for (li = 0; li < 4; li++) {
         var lw = lip[li >> 1][0], ld = lip[li >> 1][1], sg = (li & 1) ? 1 : -1;
         var strip = new THREE.Mesh(new THREE.BoxGeometry(lw, lipH, ld), M.lampFace);
         strip.position.set(li >> 1 ? sg * (bw / 2 + 0.1) : 0, 0.3 + lipH / 2, li >> 1 ? 0 : sg * (bh / 2 + 0.1));
         lightGroup.add(strip);
       }
-      // 吊線：顏色往上淡掉
-      var wp = [], wc = [], sx, sz;
-      for (sx = -1; sx <= 1; sx += 2) for (sz = -1; sz <= 1; sz += 2) {
-        wp.push(sx * (bw / 2 - 3), LAMP_T + 0.3, sz * (bh / 2 - 3), sx * (bw / 2 - 3), LAMP_T + 0.3 + WIRE_LEN, sz * (bh / 2 - 3));
-        wc.push(0.62, 0.64, 0.68, 0.05, 0.05, 0.06);
+      // 往下照的光暈：沿著外殼下緣的四條邊，各掛一片往下、稍微往外張開的光（上亮下淡）
+      var sp = [], sc = [], si = [], hx = bw / 2, hz = bh / 2, flare = 7, q;
+      var corners = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]];
+      for (q = 0; q < 4; q++) {
+        var c0 = corners[q], c1 = corners[(q + 1) % 4], b0 = sp.length / 3;
+        var f0x = c0[0] + (c0[0] < 0 ? -flare : flare), f0z = c0[1] + (c0[1] < 0 ? -flare : flare);
+        var f1x = c1[0] + (c1[0] < 0 ? -flare : flare), f1z = c1[1] + (c1[1] < 0 ? -flare : flare);
+        sp.push(c0[0], 0.4, c0[1], c1[0], 0.4, c1[1], f0x, -SKIRT_H, f0z, f1x, -SKIRT_H, f1z);
+        sc.push(1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0);
+        si.push(b0, b0 + 2, b0 + 1, b0 + 1, b0 + 2, b0 + 3);
       }
-      var wg = new THREE.BufferGeometry();
-      wg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(wp), 3));
-      wg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(wc), 3));
-      var wires = new THREE.LineSegments(wg, M.wire);
-      wires.frustumCulled = false;
-      lightGroup.add(wires);
+      var sg = new THREE.BufferGeometry();
+      sg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(sp), 3));
+      sg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(sc), 3));
+      sg.setIndex(si);
+      var skirt = new THREE.Mesh(sg, M.skirt);
+      skirt.renderOrder = 5;
+      skirt.name = 'skirt';
+      lightGroup.add(skirt);
       var rim = new THREE.BoxGeometry(bw + 2 * RIM, LAMP_T + 2 * RIM, bh + 2 * RIM);
       rimLamp = new THREE.Mesh(rim, M.rim);
       rimLamp.position.y = LAMP_T / 2 + 0.3;
@@ -1193,6 +1246,70 @@
       }
     }
 
+    // ---------- 卡槽與支架（SPEC-3D 第 12 節；示意，不擋光）
+    // 卡槽：兩條沿 X 的軌道（外壁加上下兩片唇，夾住卡片靠觀眾、遠離觀眾的兩個邊），左端開口、往左多伸一段當入口，右端一片擋片。
+    // 支架：兩根立柱站在 A 板後面的桌上，底下一條橫桿連著；上面各伸出一支橫臂托住光源，下面各伸出一支托住卡槽後面那條軌道。
+    // 每一塊都是單位大小的方塊或圓柱，擺的時候再縮放：拖曳時每一步都要重擺，不重建幾何。
+    var unitBoxGeo = keep(new THREE.BoxGeometry(1, 1, 1)), unitCylGeo = keep(new THREE.CylinderGeometry(1, 1, 1, 16));
+    var slotParts = null, slotNow = null;
+    function buildSlot() {
+      function bx(mat) { var m = new THREE.Mesh(unitBoxGeo, mat); slotGroup.add(m); return m; }
+      function cy(mat) { var m = new THREE.Mesh(unitCylGeo, mat); slotGroup.add(m); return m; }
+      slotParts = {
+        wallF: bx(M.rail), wallB: bx(M.rail), lipFT: bx(M.rail), lipFB: bx(M.rail), lipBT: bx(M.rail), lipBB: bx(M.rail), stop: bx(M.rail),
+        postL: cy(M.stand), postR: cy(M.stand), footL: cy(M.stand), footR: cy(M.stand), base: bx(M.stand),
+        armLampL: bx(M.stand), armLampR: bx(M.stand), armSlotL: bx(M.stand), armSlotR: bx(M.stand)
+      };
+    }
+    function setBox(m, x0, x1, y0, y1, z0, z1) {
+      m.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+      m.scale.set(Math.max(0.01, x1 - x0), Math.max(0.01, y1 - y0), Math.max(0.01, z1 - z0));
+    }
+    // 卡槽現在在哪（世界座標）。沒有卡槽（螢幕模式）回傳 null。
+    //   x0–x1：軌道的左右兩端；y：卡片的高度；zF、zB：靠觀眾、遠離觀眾那條軌道外壁的中心；zc：卡槽的中線。
+    function slotGeom() {
+      if (!isSep() || !panel || panel.kind !== 'film' || !panel.card) return null;
+      var c = panel.card, zc = g.Az + g.H / 2 - (panel.y + panel.h / 2);
+      return {
+        x0: g.aLeft + c.xOut + panel.w - RAIL_GRIP, x1: g.aLeft + c.xIn + panel.w + 0.6,
+        y: A_TOP + panelGap(), zc: zc, zF: zc + panel.h / 2 + RAIL_OFF, zB: zc - panel.h / 2 - RAIL_OFF
+      };
+    }
+    function placeSlot() {
+      var sl = slotNow = slotGeom();
+      if (!sl) { slotGroup.visible = false; return; }
+      if (!slotParts) buildSlot();
+      slotGroup.visible = true;
+      var Q = slotParts, hw = RAIL_W / 2, hh = RAIL_H / 2, lipT = 1.1, lipOff = 2.1;
+      var yLo = Math.max(A_TOP - 0.4, sl.y - hh), yHi = sl.y + hh;
+      var low = gapNow() >= lipOff + lipT + 0.4;                 // 卡槽貼著板子時，下面那片唇會陷進板子裡：先不畫
+      // 靠觀眾的那一條
+      setBox(Q.wallF, sl.x0, sl.x1 + RAIL_W, yLo, yHi, sl.zF - hw, sl.zF + hw);
+      setBox(Q.lipFT, sl.x0, sl.x1 + RAIL_W, sl.y + lipOff, sl.y + lipOff + lipT, sl.zF + hw - RAIL_LIP, sl.zF + hw);
+      setBox(Q.lipFB, sl.x0, sl.x1 + RAIL_W, sl.y - lipOff - lipT, sl.y - lipOff, sl.zF + hw - RAIL_LIP, sl.zF + hw);
+      // 遠離觀眾的那一條
+      setBox(Q.wallB, sl.x0, sl.x1 + RAIL_W, yLo, yHi, sl.zB - hw, sl.zB + hw);
+      setBox(Q.lipBT, sl.x0, sl.x1 + RAIL_W, sl.y + lipOff, sl.y + lipOff + lipT, sl.zB - hw, sl.zB - hw + RAIL_LIP);
+      setBox(Q.lipBB, sl.x0, sl.x1 + RAIL_W, sl.y - lipOff - lipT, sl.y - lipOff, sl.zB - hw, sl.zB - hw + RAIL_LIP);
+      Q.lipFB.visible = Q.lipBB.visible = low;
+      // 右端的擋片
+      setBox(Q.stop, sl.x1, sl.x1 + RAIL_W, yLo, yHi, sl.zB - hw, sl.zF + hw);
+      // 支架
+      var L = stack.light, lc = lightCenterXZ(tmpL), lampY = lightGroup.position.y, lampBack = lc.z - L.h / 2 - LAMP_BEZEL;
+      var zP = Math.min(sl.zB - hw, lampBack, g.Az - g.H / 2 - FRAME_W) - POST_BACK;
+      var px = Math.max(4, Math.min(L.w, panel.w) / 2 - 14), top = lampY + LAMP_T / 2 + 3, i;
+      var xs = [lc.x - px, lc.x + px], posts = [Q.postL, Q.postR], feet = [Q.footL, Q.footR];
+      var armsL = [Q.armLampL, Q.armLampR], armsS = [Q.armSlotL, Q.armSlotR];
+      var ya = lampY + LAMP_T / 2 + 0.3, ys = Math.max(A_TOP + 1.9, sl.y);
+      for (i = 0; i < 2; i++) {
+        posts[i].position.set(xs[i], top / 2, zP); posts[i].scale.set(POST_R, top, POST_R);
+        feet[i].position.set(xs[i], 1.5, zP); feet[i].scale.set(POST_R + 5, 3, POST_R + 5);
+        setBox(armsL[i], xs[i] - 1.7, xs[i] + 1.7, ya - 1.7, ya + 1.7, zP, lampBack + 0.5);
+        setBox(armsS[i], xs[i] - 1.7, xs[i] + 1.7, ys - 1.6, ys + 1.6, zP, sl.zB - hw + 0.3);
+      }
+      setBox(Q.base, xs[0], xs[1], 0.2, 3, zP - 3.5, zP + 3.5);
+    }
+
     function buildPanel(w, h) {
       clearGroup(panelGroup);
       panelSize.w = w; panelSize.h = h; panelSize.kind = 'screen';
@@ -1255,6 +1372,7 @@
     var tmpC = { x: 0, z: 0 };
     function placePanel() {
       placeStack();
+      placeSlot();
       if (!panel || panel.hidden) { panelGroup.visible = false; haloMesh.visible = false; glowMesh.visible = false; placeCones(); return; }
       panelGroup.visible = true;
       panelCenterXZ(tmpC);
@@ -1504,6 +1622,7 @@
           if (hitP.length) {
             // 這根的圓錐碰到擋光片：在擋光片的高度圈出圓錐的截面，被擋到的那一塊塗橘色
             yMid = ybk; rMid = Rb;
+            // 沒被擋掉的比例照截面的面積算（示意：圓錐畫得多淡）。光纖實際收到的光還要照 cos⁴θ 加權，那是 app 算的（input）。
             pass = clamp(1 - polyArea(hitP) / (Math.PI * Rb * Rb), 0, 1);
             nRing = ringInto(tallRingPos, nRing, cx, cz, Rb, ybk);
             nHit = fanInto(tallHitPos, nHit, hitP, ybk);
@@ -1514,7 +1633,7 @@
             if (cutP.length) { nCut = fanInto(tallCutPos, nCut, cutP, yl - 0.1); cutA = polyArea(cutP); }
           }
         }
-        if (filmShown() && gapNow() > 0.5 && panel.face !== 'up') nRing = ringInto(tallRingPos, nRing, cx, cz, a + gapNow() * tanT, A_TOP + panelGap() - 0.1);
+        if (filmShown() && gapNow() > 0.5 && panel.face !== 'up' && layout.x[list[i]] >= panel.x && layout.x[list[i]] <= panel.x + panel.w) nRing = ringInto(tallRingPos, nRing, cx, cz, a + gapNow() * tanT, A_TOP + panelGap() - 0.1);
         tall.fill.push(full > 0 ? polyArea(lit) / full : 0); tall.cut.push(full > 0 ? cutA / full : 0);
         // 圓錐面：端面 → 擋光片的高度（沒碰到擋光片就取中間）→ 光源。上半段的亮度 = 沒被擋掉的比例。
         var rr = [a, rMid, rMid, RL], yy = [yb, yMid, yMid, yl], kk = [1, 1, pass, pass];
@@ -1787,11 +1906,16 @@
         var y = lamp.top + (extra || 0);
         add(lamp.x0, y, lamp.z0); add(lamp.x1, y, lamp.z0); add(lamp.x0, y, lamp.z1); add(lamp.x1, y, lamp.z1);
       }
+      // 卡片抽出來時在板子左邊外面：它（連同把手）的左緣也要在畫面裡
+      var cardX = cardOut() ? g.aLeft + panel.x - CARD_TAB_L - 6 : null, cardY = A_TOP + (panel ? panelGap() : 0);
+      var cardZ0 = panel ? g.Az + g.H / 2 - panel.y - panel.h : 0, cardZ1 = panel ? g.Az + g.H / 2 - panel.y : 0;
+      function addCard() { if (cardX !== null) { add(cardX, cardY, cardZ0); add(cardX, cardY, cardZ1); } }
       if (name === 'boardA') {
         var pc = panel ? panelCenterXZ({ x: 0, z: 0 }) : { x: g.Ax, z: g.Az };
         var x0 = Math.min(g.aLeft - FRAME_W, pc.x - pw / 2 - BEZEL), x1 = Math.max(g.aLeft + W + FRAME_W, pc.x + pw / 2 + BEZEL);
         var zA = Math.min(g.Az - H / 2 - FRAME_W, pc.z - ph / 2 - BEZEL), zB = Math.max(g.Az + H / 2 + FRAME_W, pc.z + ph / 2 + BEZEL);
         if (lamp) { x0 = Math.min(x0, lamp.x0); x1 = Math.max(x1, lamp.x1); zA = Math.min(zA, lamp.z0); zB = Math.max(zB, lamp.z1); }
+        if (cardX !== null) x0 = Math.min(x0, cardX);
         tgt.set((x0 + x1) / 2, A_TOP, (zA + zB) / 2);
         dir.set(0, Math.cos(0.1), Math.sin(0.1));                 // 幾乎正上方，稍微偏向觀眾，畫面的上方就是遠側
         var pTop = A_TOP + PANEL_T + (panel && panel.face !== 'up' ? panelGap() : 0);       // 面板拉高了就離鏡頭比較近，要多退一點
@@ -1806,6 +1930,7 @@
         var sTop = lamp ? Math.max(g.bTop + 6, lamp.top + 22) : Math.max(g.bTop + 6, A_TOP + GAP_MAX + PANEL_T + 14);
         var sx0 = g.aLeft - FRAME_W - 10, sx1 = g.bLeft + W + 24, sz1 = g.Bz + BASE_FRONT;
         if (lamp) sx0 = Math.min(sx0, lamp.x0 - 10);
+        if (cardX !== null) sx0 = Math.min(sx0, cardX);
         tgt.set((sx0 + sx1) / 2, A_TOP + SIDE_CAM_ABOVE, g.Az);
         dir.set(0, 0, 1);
         add(sx0, 0, g.Az + H / 2 + FRAME_W); add(sx0, sTop, g.Az + H / 2 + FRAME_W);
@@ -1827,7 +1952,7 @@
         add(g.aLeft - FRAME_W, 0, zb0); add(g.bLeft + W + 22, 0, zb0); add(g.aLeft - FRAME_W, 0, zb1); add(g.bLeft + W + 22, 0, zb1);
         add(g.aLeft - FRAME_W, A_TOP + PANEL_T, zb0); add(g.aLeft - FRAME_W, A_TOP + PANEL_T, g.Az + H / 2);
         add(g.bLeft, g.bTop, g.Bz); add(g.bLeft + W, g.bTop, g.Bz);
-        addLamp(6);
+        addLamp(6); addCard();
         pad = 1.04;
       } else {
         var top = Math.max(g.bTop, A_TOP + PANEL_T + 20, lamp ? lamp.top : 0);
@@ -1841,7 +1966,7 @@
         add(g.aLeft, H_LOW - 6, zl); add(g.aLeft, H_TOP, zl);                                         // 光纖最靠觀眾、最左邊的地方
         add(g.bLeft - 22, 0, z1); add(xb, 0, z1); add(xb, 0, g.Bz - BASE_BACK);                       // B 板的底座
         add(g.bLeft, g.bTop, g.Bz); add(xb - 24, g.bTop, g.Bz);
-        addLamp(14);
+        addLamp(14); addCard();
         pad = 1.06;
       }
       dir.normalize();
@@ -1900,8 +2025,11 @@
             var dep = Math.max(1, -rel.dot(dir)), px = rel.dot(right) / dep, py = rel.dot(upv) / dep;
             if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
           }
-          tgt.addScaledVector(right, (x0 + x1) / 2 * dist).addScaledVector(upv, (y0 + y1) / 2 * dist);
-          var k = Math.max((x1 - x0) / 2 / th, (y1 - y0) / 2 / tv) * pad;
+          // 畫面最上面那一條是左上角的說明（光的路線、黃色圓錐是什麼）：光源就在左上方，取景時把那一條讓出來，才不會被字蓋住
+          var bandT = name === 'overview' && lamp && lastH > 0 ? Math.min(0.3, (cornerBox.flowH + 14) / lastH) : 0;
+          var yTopU = tv * (1 - 2 * bandT), yMidU = (yTopU - tv) / 2, yHalfU = (yTopU + tv) / 2;
+          tgt.addScaledVector(right, (x0 + x1) / 2 * dist).addScaledVector(upv, ((y0 + y1) / 2 - yMidU) * dist);
+          var k = Math.max((x1 - x0) / 2 / th, (y1 - y0) / 2 / yHalfU) * pad;
           dist = clamp(dist * k, controls.minDistance, controls.maxDistance);
           if (name === 'overview') {
             // 鏡頭就是眼睛：太近的話，B 板角落的光纖會超出出射光錐而變暗。
@@ -1933,20 +2061,22 @@
       controls.enableDamping = d;
     }
 
-    function setView(name, instant) {
+    // keep = true：只是照同一個預設視角重新取景（光源或卡片跑出去了），不用再通知 app；once：做完不要再檢查一次。
+    function setView(name, instant, keep, once) {
       if (name !== 'boardA' && name !== 'boardB' && name !== 'back' && name !== 'side') name = 'overview';
       viewName = name;
       userMoved = false;
-      if (callbacks.onView) callbacks.onView(name);
+      if (callbacks.onView && !keep) callbacks.onView(name);
       killInertia();
       var v = viewPreset(name);
+      framedCard = cardOut() ? panel.x : null;
       if (instant || reduceMotion || !firstRenderDone) {
         camAnim = null;
         camera.position.copy(v.pos);
         controls.target.copy(v.target);
         controls.update();
       } else {
-        camAnim = { p0: camera.position.clone(), t0: controls.target.clone(), p1: v.pos, t1: v.target, start: now() };
+        camAnim = { p0: camera.position.clone(), t0: controls.target.clone(), p1: v.pos, t1: v.target, start: now(), once: !!once };
       }
       requestRender();
     }
@@ -1962,7 +2092,13 @@
       controls.target.lerpVectors(camAnim.t0, camAnim.t1, e);
       camera.position.copy(controls.target).addScaledVector(dirv, r);
       camera.lookAt(controls.target);
-      if (k >= 1) { camAnim = null; controls.update(); return false; }
+      if (k >= 1) {
+        // 鏡頭移到定位了。移動的途中如果光源又被改高了（連續改兩個值），這裡再檢查一次有沒有入鏡。
+        var once = camAnim.once;
+        camAnim = null; controls.update();
+        if (!once) reframeIfLost(true);
+        return !!camAnim;
+      }
       return true;
     }
 
@@ -2071,7 +2207,7 @@
     function fits(r) { return r.x0 >= 2 && r.x1 <= lastW - 2 && r.y0 >= 2 && r.y1 <= lastH - 2; }
     // 排名牌：重要的先排（距離 > 面板 > B 板 > A 板 > 光纖）。和已經排好的、或角落的說明疊到，
     // 就往上或往下讓開；讓不開就先不顯示（總比兩塊字疊在一起好）。
-    var LABEL_ORDER = ['dist', 'distL', 'distB', 'panel', 'b', 'a', 'fiber'];
+    var LABEL_ORDER = ['dist', 'distL', 'distB', 'lamp', 'panel', 'b', 'a', 'fiber'];
     var keepOut = [];                 // 呼叫端說「這幾塊有別的東西，名牌不要放上去」（畫面裡的像素座標）
     function layoutLabels() {
       var placed = [], i, j, L, w;
@@ -2177,7 +2313,7 @@
       else placeLabel(L, mx, botY, 0, L.h / 2 + 12, true);
     }
     function mm(v) { return v >= 99.95 || Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1); }
-    var labelMode = '';
+    var labelMode = '', coneNoteOn = null;
     function updateLabels() {
       var narrow = lastW < 520, sep = isSep();
       var modeKey = (narrow ? 'n' : 'w') + (sep ? (filmShown() ? 's' : 'o') : 'c');
@@ -2185,11 +2321,15 @@
         labelNarrow = narrow; labelMode = modeKey;
         labelLayer.style.font = (narrow ? '11px' : '13px') + '/1.45 ' + FONT;
         note.style.fontSize = narrow ? '11px' : '12px';
-        var flowText = sep ? (filmShown() ? '光源 → 圖片 → A 板 → 光纖 → B 板' : '光源 → A 板 → 光纖 → B 板') : '面板 → A 板 → 光纖 → B 板';
-        flowNote.textContent = narrow ? '光：' + flowText : '光的路線：' + (sep ? flowText : '發光' + flowText);
+        var flowText = sep ? (filmShown() ? '光源 → 圖片 → A 板 → 光纖 → B 板' : '光源 → A 板 → 光纖 → B 板') : '螢幕 → A 板 → 光纖 → B 板';
+        flowLine.textContent = (narrow ? '光：' : '光的路線：') + flowText;
+        coneLine.textContent = narrow ? '黃色圓錐：一根光纖的收光範圍' : '黃色圓錐：一根光纖收得到光的範圍';
         for (var key in LABELS) LABELS[key].w = 0;
         cornerBox.dirty = true;
       }
+      // 黃色圓錐的說明：畫面上有圓錐時才寫
+      var coneNote = coneGroup.visible || tallGroup.visible;
+      if (coneNote !== coneNoteOn) { coneNoteOn = coneNote; coneLine.style.display = coneNote ? 'block' : 'none'; cornerBox.dirty = true; }
       labelLayer.style.display = labelsOn ? 'block' : 'none';
       if (!labelsOn || !sized) return;
       if (cornerBox.dirty || cornerBox.forW !== lastW) {
@@ -2200,14 +2340,17 @@
       var W = g.W, H = g.H, i, p, L;
       var liftable = camPitch() <= TILT_FLAT;
 
-      // 距離標示（圖片或面板）：蓋著而且不在翻面時，畫尺寸線；名牌放在線的左邊（放不下就上面或下面）
+      // 距離標示（圖片或螢幕）：蓋著而且不在翻面時，畫尺寸線；名牌放在線的左邊（放不下就上面或下面）
+      // 畫面很窄（手機）時名牌只寫「名稱＋數字」，才不會蓋住東西。
       L = LABELS.dist;
       var settled = filmShown() && panelGroup.visible && !flipAnim;
       if (settled && panel.face !== 'up') {
-        var gv = gapNow(), film = panel.kind === 'film';
+        var gv = gapNow(), film = panel.kind === 'film', nm = film ? '圖片' : '螢幕';
         panelCenterXZ(tmpC);
+        // 卡片抽出來了，就量卡槽原位（板子上方）那一角，不跟著卡片跑到板子外面
+        if (film && panel.card) tmpC.x = g.aLeft + panel.card.xIn + panel.w / 2;
         dimCornerOf(tmpC.x, tmpC.z, panel.w / 2 + (film ? 0 : BEZEL), panel.h / 2 + (film ? 0 : BEZEL), A_TOP + panelGap(), -1, true);
-        placeDim('dist', A_TOP, A_TOP + panelGap(), film ? (gv < 0.5 ? '圖片貼著光纖' : '圖片離光纖 ' + gv.toFixed(1) + ' mm') : (gv < 0.5 ? '貼著光纖' : '離光纖 ' + gv.toFixed(1) + ' mm'), -1, liftable);
+        placeDim('dist', A_TOP, A_TOP + panelGap(), gv < 0.5 ? nm + '貼著光纖' : (narrow ? nm + ' ' + gv.toFixed(1) + ' mm' : nm + '離光纖 ' + gv.toFixed(1) + ' mm'), -1, liftable);
       } else if (settled) {
         // 正面朝上：不顯示距離，改說明為什麼 B 板不亮
         hideDim();
@@ -2217,15 +2360,21 @@
         p = toScreen(tmpC.x, A_TOP + PANEL_T, tmpC.z + panel.h / 2 + BEZEL, scrC);
         if (!L.w) { L.w = L.chip.offsetWidth; L.h = L.chip.offsetHeight; }
         if (inView(p, 30)) placeLabel(L, p.x, p.y, 0, L.h / 2 + 10, false); else hideLabel(L);
+      } else if (slotNow && !flipAnim) {
+        // 卡槽是空的：量卡槽離光纖多遠（抓著軌道可以調）
+        var gs = gapNow();
+        dimCornerOf((slotNow.x1 + g.aLeft + panel.card.xIn) / 2, slotNow.zc, panel.w / 2, panel.h / 2, slotNow.y, -1, true);
+        placeDim('dist', A_TOP, slotNow.y, gs < 0.5 ? (narrow ? '卡槽貼著光纖' : '卡槽（空的）貼著光纖') : (narrow ? '卡槽 ' + gs.toFixed(1) + ' mm' : '卡槽（空的）離光纖 ' + gs.toFixed(1) + ' mm'), -1, liftable);
       } else { hideDim(); hideLabel(L); }
 
-      // 光源：離圖片多遠（沒有圖片就寫離光纖多遠）。尺寸線立在光源靠鏡頭、偏左的那個角，從圖片（或板面）量到發光面。
+      // 光源：離圖片多遠（卡槽是空的就寫離光纖多遠）。尺寸線立在光源靠鏡頭、偏左的那個角，從圖片（或板面）量到發光面。
       if (sep && lightGroup.visible) {
         var hasF = filmShown(), baseY = hasF ? A_TOP + panelGap() : A_TOP, ld = stack.light.dist;
         lightCenterXZ(tmpC);
         dimCornerOf(tmpC.x, tmpC.z, stack.light.w / 2 + LAMP_BEZEL, stack.light.h / 2 + LAMP_BEZEL, lightGroup.position.y, -1, false);
         placeDim('distL', baseY, lightGroup.position.y,
-          hasF ? (ld < 0.5 ? '光源貼著圖片' : '光源離圖片 ' + mm(ld) + ' mm') : (lightHs() < 0.5 ? '光源貼著光纖' : '光源離光纖 ' + mm(lightHs()) + ' mm'), -1, liftable);
+          hasF ? (ld < 0.5 ? '光源貼著圖片' : (narrow ? '光源 ' + mm(ld) + ' mm' : '光源離圖片 ' + mm(ld) + ' mm'))
+            : (lightHs() < 0.5 ? '光源貼著光纖' : '光源離光纖 ' + mm(lightHs()) + ' mm'), -1, liftable);
       } else { hideDimOf(DIMS.distL); hideLabel(LABELS.distL); }
 
       // 擋光片：離光纖多遠。尺寸線立在它靠鏡頭、偏右的那一邊（和另外兩條錯開），名牌放右邊。
@@ -2233,8 +2382,22 @@
         var bhv = blockHNow(), hfb = blockHalf(stack.block);
         blockCenterXZ(tmpC);
         dimCornerOf(tmpC.x, tmpC.z, hfb.hw, stack.block.shape === 'disc' ? 0 : hfb.hh, blockGroup.position.y, 1, false);
-        placeDim('distB', A_TOP, blockGroup.position.y, bhv < 0.5 ? '擋光片貼著光纖' : '擋光片離光纖 ' + mm(bhv) + ' mm', 1, liftable);
+        placeDim('distB', A_TOP, blockGroup.position.y, bhv < 0.5 ? '擋光片貼著光纖' : (narrow ? '擋光片 ' + mm(bhv) + ' mm' : '擋光片離光纖 ' + mm(bhv) + ' mm'), 1, liftable);
       } else { hideDimOf(DIMS.distB); hideLabel(LABELS.distB); }
+
+      // 光源的名牌：放在燈板在畫面上最高那一點的上面，寫明它朝下發光（畫面很窄時不放，距離的名牌已經寫了「光源」）
+      L = LABELS.lamp;
+      if (sep && lightGroup.visible && !narrow) {
+        setLabelText(L, '光源（朝下發光）');
+        if (!L.w) { L.w = L.chip.offsetWidth; L.h = L.chip.offsetHeight; }
+        var lp2 = lightGroup.position, lw2 = stack.light.w / 2 + LAMP_BEZEL, lh2 = stack.light.h / 2 + LAMP_BEZEL, ltop = 1e9, lsx = 0, lany = false;
+        for (i = 0; i < 4; i++) {
+          p = toScreen(lp2.x + ((i & 1) ? lw2 : -lw2), lp2.y + LAMP_T, lp2.z + ((i & 2) ? lh2 : -lh2), scrB);
+          if (p.ok) { lany = true; if (p.y < ltop) ltop = p.y; }
+          lsx += p.x / 4;
+        }
+        if (lany && lsx > -40 && lsx < lastW + 40 && ltop > -20 && ltop < lastH + 40) placeLabel(L, lsx, ltop, 0, -(L.h / 2 + 9), false); else hideLabel(L);
+      } else hideLabel(L);
 
       // A 板：外框靠觀眾、靠左的那個角；名稱放在這個角的外側（背對板子中心的那一邊），才不會蓋在面板上
       L = LABELS.a;
@@ -2246,11 +2409,20 @@
         placeLabel(L, p.x, p.y, (p.x <= ac.x ? -1 : 1) * (L.w / 2 + 16), (p.y >= ac.y ? 1 : -1) * (L.h / 2 + 14), true);
       } else hideLabel(L);
 
-      // 發光面板：放在它在畫面上最高的那一點上面（光源和圖片分開時，三張距離的名牌已經寫了名稱，不用這一張）
+      // 螢幕：放在它在畫面上最高的那一點上面。
+      // 光源和圖片分開時，這一張是圖片的名牌：指著卡片左邊的把手，寫明它是插在卡槽裡的（畫面很窄時不放）。
       L = LABELS.panel;
-      if (panel && panelGroup.visible && panel.kind !== 'film') {
+      if (panel && panelGroup.visible && panel.kind === 'film') {
+        if (!narrow && !flipAnim) {
+          setLabelText(L, cardOut() ? (panel.x <= panel.card.xOut + 0.5 ? '圖片（抽出來了）' : '圖片（插到一半）') : (panel.card ? '圖片（插在卡槽裡）' : '圖片（透明片）'));
+          if (!L.w) { L.w = L.chip.offsetWidth; L.h = L.chip.offsetHeight; }
+          panelCenterXZ(tmpC);
+          p = toScreen(tmpC.x - panel.w / 2 - (panel.card ? CARD_TAB_L * 0.6 : 0), A_TOP + panelGap(), tmpC.z, scrB);
+          if (inView(p, 10)) placeLabel(L, p.x, p.y, -(L.w / 2 + 12), -(L.h / 2 + 16), true); else hideLabel(L);
+        } else hideLabel(L);
+      } else if (panel && panelGroup.visible) {
         var down = panel.face !== 'up';
-        setLabelText(L, narrow ? (down ? '面板（蓋著）' : '面板（朝上）') : (down ? '發光面板（螢幕朝下蓋著）' : '發光面板（螢幕朝上）'));
+        setLabelText(L, down ? '螢幕（朝下蓋著）' : '螢幕（朝上）');
         if (!L.w) { L.w = L.chip.offsetWidth; L.h = L.chip.offsetHeight; }
         var hw = panel.w / 2 + BEZEL, hh = panel.h / 2 + BEZEL, top = 1e9, sx = 0, any = false;
         panelGroup.updateMatrixWorld();
@@ -2270,7 +2442,7 @@
       if (route && drawn && drawn.length) {
         var fx = (g.aLeft + W + g.bLeft) / 2, fz = route.zLane + LANE_DEPTH / 2;
         p = toScreen(fx, (H_TOP + H_LOW) / 2 + 0.2 * (g.bTop - H_TOP), fz, scrA);
-        if (inView(p, 20)) placeLabel(L, p.x, p.y, -30, -(L.h / 2 + (narrow ? 46 : 86)), true); else hideLabel(L);
+        if (inView(p, 20)) placeLabel(L, p.x, p.y, narrow ? -8 : -30, -(L.h / 2 + (narrow ? 16 : 86)), true); else hideLabel(L);
       } else hideLabel(L);
 
       // B 板：上緣中間；斜著看到亮點變暗時多一行說明
@@ -2394,62 +2566,115 @@
       if (camera.position.y <= lightGroup.position.y + LAMP_T) return 0;
       return smooth(GHOST_PITCH - 8, GHOST_PITCH + 6, camPitch());
     }
-    // 離鏡頭 dist 的地方，畫面上 px 個像素是幾毫米（抓東西時四周放寬用）
-    function padAt(e, pos) {
+    // 離鏡頭 dist 的地方，畫面上 px 個像素是幾毫米（抓東西時四周放寬用）。k：放寬幾成（0 = 不放寬，只算實際的形狀）。
+    function padAt(e, pos, k) {
       var distCam = camera.position.distanceTo(pos);
       var mmPerPx = 2 * distCam * Math.tan(camera.fov * Math.PI / 360) / Math.max(1, lastH);
-      return clamp(mmPerPx * (e.pointerType === 'touch' ? 14 : 7), 1, 60);
+      return clamp(mmPerPx * (e.pointerType === 'touch' ? 14 : 7), 1, 60) * (k === undefined ? 1 : k);
     }
     // 游標下面是不是面板（圖片）。它從側面看只是一條細細的邊，很難點中：
     // 所以把四周放寬幾個像素（滑鼠 7、手指 14）都算抓得到。回傳抓到的那一點（世界座標）與距離，或 null。
-    function pickPanel(e) {
+    function pickPanel(e, k) {
       if (!panel || panel.hidden || !panelGroup.visible || flipAnim || !sized) return null;
+      if (panel.card && panel.card.locked) return null;        // 卡片正在自己滑（換圖的動畫）
       panelGroup.updateMatrixWorld();
-      var pad = padAt(e, panelGroup.position), film = panel.kind === 'film';
+      var pad = padAt(e, panelGroup.position, k), film = panel.kind === 'film';
       var hw = panel.w / 2 + (film ? 0 : BEZEL) + pad, hh = panel.h / 2 + (film ? 0 : BEZEL) + pad, ht = PANEL_T / 2 + pad;
       pickInv.copy(panelGroup.matrixWorld).invert();
       pickRay.copy(raycaster.ray).applyMatrix4(pickInv);
-      // 透明片只有薄薄一張（在本體 +Y 那一面），盒子不用包到整個面板的厚度
-      if (film) { pickBox.min.set(-hw, PANEL_T / 2 + 0.25 - pad, -hh); pickBox.max.set(hw, PANEL_T / 2 + 0.25 + pad, hh); }
+      // 透明片只有薄薄一張（在本體 +Y 那一面），盒子不用包到整個面板的厚度；左邊多包一段把手
+      if (film) { var ft = Math.max(0.6, pad); pickBox.min.set(-hw - (panel.card ? CARD_TAB_L : 0), PANEL_T / 2 + 0.25 - ft, -hh); pickBox.max.set(hw, PANEL_T / 2 + 0.25 + ft, hh); }
       else { pickBox.min.set(-hw, -ht, -hh); pickBox.max.set(hw, ht, hh); }
       if (!pickRay.intersectBox(pickBox, pickPt)) return null;
       pickPt.applyMatrix4(panelGroup.matrixWorld);
-      return { obj: 'film', point: pickPt.clone(), distance: pickPt.distanceTo(raycaster.ray.origin), pad: pad };
+      return { obj: 'film', point: pickPt.clone(), distance: pickPt.distanceTo(raycaster.ray.origin), pad: padAt(e, panelGroup.position) };
     }
     // 軸向的盒子（中心、半寬）有沒有被游標的射線打到
-    function pickAABB(obj, e, cx, cy, cz, hx, hy, hz) {
+    function pickAABB(obj, e, cx, cy, cz, hx, hy, hz, k) {
       projV.set(cx, cy, cz);
-      var pad = padAt(e, projV);
+      var pad = padAt(e, projV, k), full = padAt(e, projV);
       pickBox.min.set(cx - hx - pad, cy - hy - pad, cz - hz - pad); pickBox.max.set(cx + hx + pad, cy + hy + pad, cz + hz + pad);
       if (!raycaster.ray.intersectBox(pickBox, pickPt)) return null;
-      return { obj: obj, point: pickPt.clone(), distance: pickPt.distanceTo(raycaster.ray.origin), pad: pad };
+      return { obj: obj, point: pickPt.clone(), distance: pickPt.distanceTo(raycaster.ray.origin), pad: full };
     }
-    // 游標下面抓得到哪一樣：最靠近鏡頭的那一樣。
-    // 從上面往下看、光源變成半透明的框時：按在邊框上抓到光源；按在框裡面，抓到的是底下的圖片或擋光片（底下沒有東西才是光源）。
-    function pickObject(e) {
-      if (flipAnim || !sized) return null;
-      setRay(e);
-      var best = pickPanel(e), hit, inner = null;
+    // 直立的扁圓柱（圓片）：中心 (cx, cy, cz)、半徑 r、半高 hy，四周放寬 pad。射線和它的側面、上下兩個蓋子求交，回傳最近的那一點。
+    // （不能拿外接的盒子來判斷：從側面看，射線打到的是盒子靠鏡頭的那個面，那一點離圓心已經一個半徑，稍微偏一點就被當成「在圓外面」。）
+    function pickDisc(obj, e, cx, cy, cz, r, hy, k) {
+      projV.set(cx, cy, cz);
+      var pad = padAt(e, projV, k), full = padAt(e, projV), R = r + pad, y0 = cy - hy - pad, y1 = cy + hy + pad;
+      var o = raycaster.ray.origin, d = raycaster.ray.direction, best = Infinity, t, x, z, y;
+      // 兩個蓋子
+      if (Math.abs(d.y) > 1e-9) {
+        for (var q = 0; q < 2; q++) {
+          t = ((q ? y1 : y0) - o.y) / d.y;
+          if (t > 0 && t < best) { x = o.x + t * d.x - cx; z = o.z + t * d.z - cz; if (x * x + z * z <= R * R) best = t; }
+        }
+      }
+      // 側面
+      var A = d.x * d.x + d.z * d.z, ox = o.x - cx, oz = o.z - cz;
+      if (A > 1e-12) {
+        var B = 2 * (ox * d.x + oz * d.z), C = ox * ox + oz * oz - R * R, D = B * B - 4 * A * C;
+        if (D >= 0) {
+          var sq = Math.sqrt(D), ts = [(-B - sq) / (2 * A), (-B + sq) / (2 * A)];
+          for (var j = 0; j < 2; j++) { t = ts[j]; if (t > 0 && t < best) { y = o.y + t * d.y; if (y >= y0 && y <= y1) best = t; } }
+        }
+      }
+      if (!isFinite(best)) return null;
+      pickPt.copy(d).multiplyScalar(best).add(o);
+      return { obj: obj, point: pickPt.clone(), distance: best, pad: full };
+    }
+    // 卡槽的軌道（從側面看才抓得到）：卡槽是空的時候，抓著它上下拖是調整整副卡槽的高度。
+    function pickRail(e, k) {
+      var sl = slotNow;
+      if (!sl || !slotGroup.visible || camPitch() > TILT_FLAT) return null;
+      if (panel.card && panel.card.locked) return null;
+      var cx = (sl.x0 + sl.x1 + RAIL_W) / 2, hx = (sl.x1 + RAIL_W - sl.x0) / 2;
+      var a = pickAABB('film', e, cx, sl.y, sl.zF, hx, RAIL_H / 2, RAIL_W / 2, k), b = pickAABB('film', e, cx, sl.y, sl.zB, hx, RAIL_H / 2, RAIL_W / 2, k);
+      var hit = a && b ? (a.distance <= b.distance ? a : b) : (a || b);
+      if (hit) hit.rail = true;
+      return hit;
+    }
+    // 游標下面抓得到哪一樣。先用實際的形狀找（不放寬），沒有才一步一步放寬（滑鼠最多 7 px、手指 14 px）：
+    // 幾樣東西疊得很近時（從側面看，光源、圖片、擋光片都只是一條細邊），游標正對著誰就抓到誰，不會老是被最靠鏡頭的那一樣搶走。
+    // 同一步裡有好幾樣：
+    //   不放寬的那一步：最靠近鏡頭的那一樣（就是畫面上看到的那一樣，後面的被它擋住了）。
+    //   放寬以後、又是從側面看（可以調高低的角度）：擋光片優先。它最小，又夾在中間；光源和圖片比它寬，往旁邊一點就抓得到。
+    //   其他：最靠近鏡頭的那一樣。
+    //   從上面往下看、光源變成半透明的框時：按在邊框上抓到光源；按在框裡面，抓到的是底下的圖片或擋光片（底下沒有東西才是光源）。
+    var PICK_STEPS = [0, 0.34, 0.67, 1];
+    function pickAt(e, k) {
+      var best = pickPanel(e, k), hit, inner = null, blockHit = null;
       if (stack.block && blockGroup.visible) {
         var hf = blockHalf(stack.block), bp = blockGroup.position;
-        hit = pickAABB('block', e, bp.x, bp.y + BLOCK_T / 2, bp.z, hf.hw, BLOCK_T / 2, hf.hh);
-        // 圓片：盒子的四個角是空的，離圓心太遠就不算
-        if (hit && stack.block.shape === 'disc') {
-          var ddx = hit.point.x - bp.x, ddz = hit.point.z - bp.z;
-          if (ddx * ddx + ddz * ddz > (hf.hw + hit.pad) * (hf.hw + hit.pad) * 1.03 + 1) hit = null;
-        }
+        hit = stack.block.shape === 'disc' ? pickDisc('block', e, bp.x, bp.y + BLOCK_T / 2, bp.z, hf.hw, BLOCK_T / 2, k)
+          : pickAABB('block', e, bp.x, bp.y + BLOCK_T / 2, bp.z, hf.hw, BLOCK_T / 2, hf.hh, k);
+        blockHit = hit;
         if (hit && (!best || hit.distance < best.distance)) best = hit;
       }
       if (isSep() && lightGroup.visible) {
         var lp = lightGroup.position, lhw = stack.light.w / 2 + LAMP_BEZEL, lhh = stack.light.h / 2 + LAMP_BEZEL;
-        hit = pickAABB('light', e, lp.x, lp.y + LAMP_T / 2, lp.z, lhw, LAMP_T / 2, lhh);
+        hit = pickAABB('light', e, lp.x, lp.y + LAMP_T / 2, lp.z, lhw, LAMP_T / 2, lhh, k);
         if (hit && ghostK() > 0.5) {
           var band = Math.max(9, 1.6 * hit.pad);
           if (Math.abs(hit.point.x - lp.x) < lhw - band && Math.abs(hit.point.z - lp.z) < lhh - band) { inner = hit; hit = null; }
         }
         if (hit && (!best || hit.distance < best.distance)) best = hit;
       }
-      if (!best) best = inner;
+      // 從側面看：擋光片優先（鏡頭在光源上面時不算，那時光源可能真的蓋在它前面）
+      if (k > 0 && blockHit && best !== blockHit && camPitch() <= TILT_FLAT && camera.position.y <= lightGroup.position.y + LAMP_T) best = blockHit;
+      if (!best) {
+        // 軌道：卡片插在裡面時，從側面看到的就是這條軌道（卡片的邊夾在裡面），抓它就當成抓卡片（可以左右滑、也可以調高低）；
+        // 卡槽是空的才是只調高低。
+        best = pickRail(e, k);
+        if (best && filmShown()) best.rail = false;
+      }
+      return best || inner;
+    }
+    function pickObject(e) {
+      if (flipAnim || !sized) return null;
+      setRay(e);
+      var best = null;
+      for (var q = 0; q < PICK_STEPS.length && !best; q++) best = pickAt(e, PICK_STEPS[q]);
       if (!best) return null;
       // 前面有別的東西擋著（例如從背後隔著 B 板）就不算。放寬的那一圈可能伸進 A 板裡，所以多讓 pad 的距離。
       var others = raycaster.intersectObjects(bGroup.children, false);
@@ -2467,6 +2692,19 @@
       panel.x = px; panel.y = py;
       return true;
     }
+    // 卡片沿卡槽滑：把卡片的左緣放到 left（板子座標），夾在完全抽出和插到底之間；靠近兩頭就吸過去。回傳有沒有變。
+    var cardSnap = true;              // 用鍵盤一次移 1 mm 時不吸附（不然離不開兩頭）
+    function setCardLeft(left) {
+      var c = panel.card;
+      left = clamp(left, c.xOut, c.xIn);
+      if (cardSnap && c.xIn - left <= c.snapIn) left = c.xIn;
+      else if (cardSnap && left - c.xOut <= c.snapOut) left = c.xOut;
+      if (Math.abs(left - panel.x) < 1e-6) return false;
+      panel.x = left;
+      return true;
+    }
+    function cardFrac() { var c = panel.card; return c ? clamp((panel.x - c.xOut) / (c.xIn - c.xOut), 0, 1) : 1; }
+    function isCard() { return !!(panel && panel.kind === 'film' && panel.card); }
     function setLightCenter(cx, cz) {
       var L = stack.light;
       cx = clamp(cx, g.aLeft + PANEL_KEEP - L.w / 2, g.aLeft + g.W - PANEL_KEEP + L.w / 2);
@@ -2494,16 +2732,26 @@
     }
     function objHeight(obj) { return obj === 'light' ? lightHs() : (obj === 'block' ? blockHNow() : gapNow()); }
     function moveObj(obj, cx, cz) {
-      return obj === 'light' ? setLightCenter(cx, cz) : (obj === 'block' ? setBlockCenter(cx, cz) : setPanelCenter(cx, cz));
+      if (obj === 'light') return setLightCenter(cx, cz);
+      if (obj === 'block') return setBlockCenter(cx, cz);
+      if (isCard()) return panel.hidden ? false : setCardLeft(cx - g.aLeft - panel.w / 2);       // 卡片只能沿卡槽（X）滑
+      return setPanelCenter(cx, cz);
     }
     // 把某一樣東西的高度設成 h（離光纖端面，mm）；回傳有沒有變。各自的限制：
     //   圖片 0–GAP_MAX（光源跟著它走）；光源不能低於圖片、離圖片最多 LIGHT_MAX；擋光片 0 到光源的高度。
+    var gapPushed = false;            // 這一步有沒有因為光源往下壓而改到 gap
     function liftObj(obj, h) {
       if (obj === 'light') {
+        var changed = false;
+        gapPushed = false;
+        if (panel && !filmShown() && panel.face !== 'up') {
+          // 卡槽是空的：光源降到卡槽以後，繼續往下會把整組一起壓下去；拉回來，卡槽回到原本的高度
+          var base = drag && drag.obj === 'light' ? drag.gap0 : gapNow(), ng0 = roundGap(Math.min(base, Math.max(0, h)));
+          if (ng0 !== gapNow()) { panel.gap = ng0; changed = gapPushed = true; }
+        }
         var d = Math.round(clamp(h - gapNow(), 0, LIGHT_MAX));
-        if (d === stack.light.dist) return false;
-        stack.light.dist = d;
-        return true;
+        if (d !== stack.light.dist) { stack.light.dist = d; changed = true; }
+        return changed;
       }
       if (obj === 'block') {
         var bh = Math.round(clamp(h, 0, lightHs()) * 2) / 2;
@@ -2525,21 +2773,61 @@
       requestRender();
       if (obj === 'light') {
         if (moved && callbacks.onLightMove) callbacks.onLightMove(stack.light.x, stack.light.y);
+        if (lifted && gapPushed && callbacks.onGap) callbacks.onGap(gapNow());
         if (lifted && callbacks.onLightDist) callbacks.onLightDist(stack.light.dist);
       } else if (obj === 'block') {
         if (moved && callbacks.onBlockMove) callbacks.onBlockMove(stack.block.cx, stack.block.cy);
         if (lifted && callbacks.onBlockH) callbacks.onBlockH(stack.block.h);
       } else {
-        if (moved && callbacks.onPanelMove) callbacks.onPanelMove(panel.x, panel.y);
+        if (moved) {
+          if (isCard()) { if (callbacks.onCardIn) callbacks.onCardIn(cardFrac()); }
+          else if (callbacks.onPanelMove) callbacks.onPanelMove(panel.x, panel.y);
+        }
         if (lifted && callbacks.onGap) callbacks.onGap(gapNow());
       }
     }
     function panelChanged(moved, lifted) { objChanged('film', moved, lifted); }
-    // 光源被拉到畫面外面了（使用者還沒自己動過鏡頭）：照現在的高度重新取景
-    function reframeIfLost() {
-      if (userMoved || !sized || drag || camAnim || !isSep() || !lightGroup.visible) return;
+    // 卡片現在是不是抽出來了（有一部分在卡槽原位的左邊外面）
+    function cardOut() { return isCard() && !panel.hidden && panel.x < panel.card.xIn - 1; }
+    var framedCard = null;            // 上次取景時，抽出來的卡片在哪（左緣，板子座標）；插著的時候是 null
+    // 要不要為了卡片重新取景：卡片插回去了（取景收回來），或抽出來的卡片左端（連把手）跑到畫面外面了。
+    // 只抽出一點點、還在畫面裡的時候不動鏡頭。
+    function cardMoved() {
+      if (!cardOut()) return framedCard !== null;
+      var p = toScreen(g.aLeft + panel.x - CARD_TAB_L, A_TOP + panelGap(), g.Az + g.H / 2 - (panel.y + panel.h / 2), scrD);
+      return !p.ok || p.x < 6 || p.x > lastW - 6 || p.y < 6 || p.y > lastH - 6;
+    }
+    // 光源被拉到畫面外面了，或卡片抽出來（插回去）了：重新取景。
+    //   使用者還沒自己動過鏡頭：照現在的預設視角重新取景。
+    //   自己動過鏡頭：保留他的方向和看的點，只把鏡頭往後退到光源剛好入鏡（卡片的進出不管，那是他自己看著拖的）。
+    // once = true：這次重新取景做完以後不要再檢查一次（免得來回跳）。
+    var lostV = new THREE.Vector3(), lostR = new THREE.Vector3(), lostU = new THREE.Vector3(), lostRel = new THREE.Vector3();
+    function reframeIfLost(once) {
+      if (!sized || drag || camAnim || !isSep() || !lightGroup.visible) return;
       var lp = lightGroup.position, p = toScreen(lp.x, lp.y + LAMP_T, lp.z, scrC);
-      if (!p.ok || p.y < 10 || p.y > lastH - 10 || p.x < 0 || p.x > lastW) setView(viewName, false);
+      var lost = !p.ok || p.y < 10 || p.y > lastH - 10 || p.x < 0 || p.x > lastW;
+      if (!userMoved) {
+        if (viewName === 'boardB') return;                     // 正面看 B 板本來就不框光源
+        if (lost || cardMoved()) setView(viewName, false, true, once);
+        return;
+      }
+      if (!lost) return;
+      killInertia();
+      var tgt = controls.target, dist = camera.position.distanceTo(tgt);
+      if (dist < 1) return;
+      lostV.copy(camera.position).sub(tgt).multiplyScalar(1 / dist);
+      lostR.set(1, 0, 0).applyQuaternion(camera.quaternion); lostU.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      var tv = Math.tan(camera.fov * Math.PI / 360), th = tv * camera.aspect, need = 0;
+      var hw = stack.light.w / 2 + LAMP_BEZEL, hh = stack.light.h / 2 + LAMP_BEZEL;
+      for (var i = 0; i < 4; i++) {
+        lostRel.set(lp.x + ((i & 1) ? hw : -hw), lp.y + LAMP_T + 6, lp.z + ((i & 2) ? hh : -hh)).sub(tgt);
+        var fwd = lostRel.dot(lostV);
+        need = Math.max(need, fwd + Math.abs(lostRel.dot(lostR)) / th, fwd + Math.abs(lostRel.dot(lostU)) / tv);
+      }
+      need = Math.min(need * 1.06, controls.maxDistance);
+      if (need <= dist + 1) return;
+      camAnim = { p0: camera.position.clone(), t0: tgt.clone(), p1: tgt.clone().addScaledVector(lostV, need), t1: tgt.clone(), start: now(), once: true };
+      requestRender();
     }
     // 放開。restore = true：放回按下時的位置（拖到一半發現使用者其實是要用兩根手指縮放）。
     function endDrag(restore) {
@@ -2555,6 +2843,8 @@
         if (d.obj === 'light' && stack.light) {
           moved = stack.light.x !== d.ox0 || stack.light.y !== d.oy0; lifted = stack.light.dist !== d.dist0;
           stack.light.x = d.ox0; stack.light.y = d.oy0; stack.light.dist = d.dist0;
+          gapPushed = false;
+          if (panel && gapNow() !== d.gap0) { panel.gap = d.gap0; gapPushed = lifted = true; }
         } else if (d.obj === 'block' && stack.block) {
           moved = stack.block.cx !== d.ox0 || stack.block.cy !== d.oy0; lifted = stack.block.h !== d.bh0;
           stack.block.cx = d.ox0; stack.block.cy = d.oy0; stack.block.h = d.bh0;
@@ -2585,11 +2875,12 @@
       camAnim = null;
       var obj = hit.obj;
       kbObj = obj;
+      cardSnap = true;
       objCenter(obj, tmpC);
       // 怎麼拖，在按下去的這一刻決定：鏡頭往下看超過 TILT_FLAT 度是在水平面上移動；
       // 不然就是在面向鏡頭的垂直面上移動（上下 = 高度，左右 = 沿畫面的水平方向）。
       var lift = camPitch() <= TILT_FLAT;
-      drag = { id: e.pointerId, obj: obj, lift: lift, h0: objHeight(obj), cx0: tmpC.x, cz0: tmpC.z, moved: false,
+      drag = { id: e.pointerId, obj: obj, lift: lift, rail: !!hit.rail, h0: objHeight(obj), cx0: tmpC.x, cz0: tmpC.z, moved: false,
         ox0: obj === 'light' ? stack.light.x : (obj === 'block' ? stack.block.cx : panel.x),
         oy0: obj === 'light' ? stack.light.y : (obj === 'block' ? stack.block.cy : panel.y),
         gap0: gapNow(), dist0: stack.light ? stack.light.dist : 0, bh0: stack.block ? stack.block.h : 0 };
@@ -2605,7 +2896,7 @@
       }
       try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* 沒有也沒關係 */ }
       canvas.style.cursor = 'grabbing';
-      setRim(obj);
+      setRim(hit.rail ? 'rail' : obj);
       if (callbacks.onDrag) callbacks.onDrag(true, false, obj);
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -2619,7 +2910,7 @@
         hoverT = t;
         var over = pickObject(e);
         canvas.style.cursor = over ? 'grab' : '';
-        setRim(over ? over.obj : '');
+        setRim(over ? (over.rail ? 'rail' : over.obj) : '');
         return;
       }
       if (e.pointerId !== drag.id || !panel) return;
@@ -2630,7 +2921,7 @@
         dragPlane.constant = -(drag.nx * drag.p0.x + drag.nz * drag.p0.z);
         if (!raycaster.ray.intersectPlane(dragPlane, hitV)) return;
         var dh = (hitV.x - drag.p0.x) * drag.hx + (hitV.z - drag.p0.z) * drag.hz, dy = hitV.y - drag.p0.y;
-        moved = moveObj(obj, drag.cx0 + dh * drag.hx, drag.cz0 + dh * drag.hz);
+        if (!drag.rail) moved = moveObj(obj, drag.cx0 + dh * drag.hx, drag.cz0 + dh * drag.hz);      // 抓著軌道只調高低
         // 往下拖到底就停住（圖片貼住板子、光源貼住圖片、擋光片貼住板子），不能穿進去
         lifted = liftObj(obj, drag.h0 + dy);
       } else {
@@ -2652,7 +2943,7 @@
     function keyTarget() {
       if (kbObj === 'block' && stack.block) return 'block';
       if (kbObj === 'light' && isSep()) return 'light';
-      if (filmShown()) return 'film';
+      if (filmShown() && !(panel.card && panel.card.locked)) return 'film';
       return isSep() ? 'light' : null;
     }
     // 鍵盤：方向鍵在板子上移動（照畫面的左右、遠近），Page Up／Page Down 調高低。加 Shift 一次 10 mm。
@@ -2672,10 +2963,12 @@
       if (Math.abs(rv.x) >= Math.abs(rv.z)) rx = rv.x >= 0 ? 1 : -1; else rz = rv.z >= 0 ? 1 : -1;
       var fx = rz, fz = -rx;                                   // 遠的那一邊 = 右邊逆時針轉 90°
       objCenter(obj, tmpC);
+      cardSnap = false;                                        // 一次 1 mm：不吸附
       var moved = (dr || df) ? moveObj(obj, tmpC.x + dr * rx + df * fx, tmpC.z + dr * rz + df * fz) : false;
+      cardSnap = true;
       var lifted = dg ? liftObj(obj, objHeight(obj) + dg) : false;
       objChanged(obj, moved, lifted);
-      if (lifted) reframeIfLost();
+      if (lifted || moved) reframeIfLost();
     }
     // 觸控事件的兩個坑（OrbitControls 的觸控是用 touchstart／touchmove 做的，而且一律呼叫 preventDefault）：
     //   1. 一串 touchmove 裡，第一個沒有被取消的話，瀏覽器後面送來的就都是「不能取消」的。
@@ -2742,6 +3035,14 @@
       var w = Math.max(1, +p.w || 1), h = Math.max(1, +p.h || 1);
       var kind = p.kind === 'film' ? 'film' : 'screen', hidden = !!p.hidden;
       if (kind === 'film') face = 'down';                       // 透明片不翻面
+      // 卡槽：卡片插到底、完全抽出時的左緣。沒有給（或不是透明片）就是可以自由平移的面板。
+      var card = null;
+      if (kind === 'film' && p.card && isFinite(p.card.xIn) && isFinite(p.card.xOut) && p.card.xIn > p.card.xOut) {
+        card = { xIn: +p.card.xIn, xOut: +p.card.xOut, locked: !!p.card.locked,
+          snapIn: isFinite(p.card.snapIn) ? Math.max(0, +p.card.snapIn) : 5, snapOut: isFinite(p.card.snapOut) ? Math.max(0, +p.card.snapOut) : 3 };
+      }
+      var wasLocked = !!(panel && panel.card && panel.card.locked);
+      if (drag && drag.obj === 'film' && ((hidden && !drag.rail) || (card && card.locked))) endDrag(false);      // 正在拖的卡片被收走了，或開始自己滑了
       if (drag && drag.obj === 'film' && panel) {
         // 拖曳中：位置以手上的為準，其他照收
         p = { x: panel.x, y: panel.y, w: w, h: h, canvas: p.canvas, pixelated: p.pixelated, face: p.face, gap: panel.gap, texVersion: p.texVersion };
@@ -2755,7 +3056,8 @@
       var mag = p.pixelated ? THREE.NearestFilter : THREE.LinearFilter;
       if (screenTex.magFilter !== mag) { screenTex.magFilter = mag; screenTex.needsUpdate = true; }
       var prevKind = panel ? panel.kind : null;
-      panel = { x: +p.x || 0, y: +p.y || 0, w: w, h: h, face: face, gap: isFinite(p.gap) ? clamp(+p.gap, 0, GAP_MAX) : 1, texVersion: p.texVersion, kind: kind, hidden: hidden };
+      panel = { x: +p.x || 0, y: +p.y || 0, w: w, h: h, face: face, gap: isFinite(p.gap) ? clamp(+p.gap, 0, GAP_MAX) : 1, texVersion: p.texVersion, kind: kind, hidden: hidden, card: card };
+      if (card) panel.x = clamp(panel.x, card.xOut, card.xIn);
       var target = face === 'up' ? 0 : Math.PI;
       if (kind === 'film' || prevKind !== kind) {
         flipAnim = null;
@@ -2771,6 +3073,7 @@
       placePanel();
       requestRender();
       if (hsBefore >= 0 && lightHs() !== hsBefore) reframeIfLost();
+      else if (!first && !(card && card.locked) && (wasLocked || !drag)) reframeIfLost();      // 卡片滑完了（或被按鈕抽出、插回）：要不要重新取景
     }
 
     // 光源與擋光片。拖曳中的那一樣，位置以手上的為準。
@@ -2901,6 +3204,7 @@
       canvas.removeEventListener('webglcontextrestored', onRestored);
       controls.dispose();
       [deskGroup, aGroup, bGroup, paperGroup, panelGroup, fiberGroup, lightGroup, blockGroup].forEach(clearGroup);
+      scene.remove(slotGroup);
       for (var i = 0; i < disposables.length; i++) if (disposables[i] && disposables[i].dispose) disposables[i].dispose();
       disposables.length = 0;
       renderer.dispose();
@@ -2938,7 +3242,7 @@
       // 測試與除錯用（app 不要依賴）
       _debug: {
         THREE: THREE, renderer: renderer, scene: scene, camera: camera, controls: controls,
-        groups: { a: aGroup, b: bGroup, panel: panelGroup, fibers: fiberGroup, paper: paperGroup, light: lightGroup, block: blockGroup },
+        groups: { a: aGroup, b: bGroup, panel: panelGroup, fibers: fiberGroup, paper: paperGroup, light: lightGroup, block: blockGroup, slot: slotGroup },
         endCanvas: function () { return endCanvas; },
         geom: function () { return g; },
         info: function () {
@@ -2959,7 +3263,12 @@
             ghost: ghostK(), lampOpacity: M.lampBody.opacity,
             tall: tallGroup.visible ? tall.count : 0, tallFill: tall.fill, tallCut: tall.cut, tallList: tall.list,
             distL: LABELS.distL.shown ? LABELS.distL.text : '', distB: LABELS.distB.shown ? LABELS.distB.text : '',
-            dimL: DIMS.distL.shown, dimB: DIMS.distB.shown, flow: flowNote.textContent,
+            dimL: DIMS.distL.shown, dimB: DIMS.distB.shown, flow: flowLine.textContent, coneNote: coneNoteOn ? coneLine.textContent : '',
+            // 卡槽：卡片的左緣、插進去幾成、軌道的範圍（世界座標）、支架有沒有畫
+            card: isCard() ? { x: panel.x, xIn: panel.card.xIn, xOut: panel.card.xOut, frac: cardFrac(), locked: panel.card.locked, out: cardOut() } : null,
+            slot: slotNow ? { x0: slotNow.x0, x1: slotNow.x1, y: slotNow.y, zF: slotNow.zF, zB: slotNow.zB, zc: slotNow.zc } : null,
+            stand: !!(slotGroup.visible && slotParts), postTop: slotParts && slotGroup.visible ? slotParts.postL.scale.y : null,
+            dragRail: drag ? !!drag.rail : null,
             cones: coneGroup.visible ? cones.count : 0, coneR: cones.a + (panel ? gapNow() : 0) * Math.tan(cones.theta),
             dist: LABELS.dist.shown ? LABELS.dist.text : '', dimShown: dim.shown,
             labels: Object.keys(LABELS).filter(function (k) { return LABELS[k].shown; }).map(function (k) {
