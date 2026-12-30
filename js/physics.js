@@ -49,7 +49,9 @@
       wood:  { rho: 0.35, tint: [1.0, 0.78, 0.55] },
       white: { rho: 0.85, tint: [1, 1, 1] }
     },
-    maxFibers: 120000
+    maxFibers: 120000,
+    samples: 192,                      // 每根光纖在收光範圍裡取幾個點（96 點時黑白邊界誤差約 0.02，192 點約一半）
+    eyeEdgeDeg: 5                      // 出射圓錐邊緣從全亮到全暗的過渡範圍（± 度）（估計，第 5 節）
   };
 
   var EPS = 1e-9;                         // 比較孔距時容許的浮點誤差（mm）
@@ -359,7 +361,7 @@
       return out;
     }
 
-    var M = Math.max(1, Math.min(4096, Math.round(num(o.samples, 96))));
+    var M = Math.max(1, Math.min(4096, Math.round(num(o.samples, CONST.samples))));
     var pat = samplePattern(kernel, M);
     var m0 = mips[0];
     var pxX = panel.w / m0.w, pxY = panel.h / m0.h;        // 第 0 層一格的邊長（mm）
@@ -509,13 +511,13 @@
   // ---------------------------------------------------------------- 直接看端面
 
   // 眼睛在板子中心正上方 eyeDist（mm）處時，每根光纖的方向因子 v_k（0–1）：
-  // 視線和光纖軸的夾角 β 超出出射光錐（半角 theta，弧度）就看不到，邊緣 ±3° 平滑過渡。
+  // 視線和光纖軸的夾角 β 超出出射圓錐（半角 theta，弧度）就看不到，邊緣 ±CONST.eyeEdgeDeg 平滑過渡。
   function eyeFactor(o) {
     var fibers = o.fibers, n = fibers.n;
     var cx = num(o.W, 0) / 2, cy = num(o.H, 0) / 2;
     var D = Math.max(1e-6, num(o.eyeDist, 500));
     var theta = num(o.theta, Math.PI / 6);
-    var e0 = theta - 3 * DEG, e1 = theta + 3 * DEG;
+    var e0 = theta - CONST.eyeEdgeDeg * DEG, e1 = theta + CONST.eyeEdgeDeg * DEG;
     var out = (o.out && o.out.length >= n) ? o.out : new Float32Array(n);
     var X = fibers.x, Y = fibers.y;
     for (var k = 0; k < n; k++) {
@@ -529,17 +531,100 @@
   // ---------------------------------------------------------------- 環境光
 
   // 環境光造成的相對輻亮度（面板全白 = 1）。照度 E lux 照在反射率 ρ 的朗伯面上，亮度是 ρ·E/π（cd/m²）。
-  // 回傳 { ambientIn（沒被蓋住的光纖看到的房間）, boardL（板面，RGB）, diffuserL（霧面屏本身） }。
+  // 回傳 { ambientIn（沒被蓋住的光纖看到的房間）, boardL（板面，RGB）, diffuserL（霧面屏本身，RGB） }。
+  //
+  // 霧面屏（描圖紙）被房間照亮的亮度有兩部分：
+  //   紙自己反射 ρd；另外有 τ 的光穿過紙、被後面的板子反射（ρb）、再穿出來（τ）。
+  //   紙背面和板子之間來回反射是等比級數，合起來是 τ²·ρb / (1 − ρd·ρb)。
+  //   所以紙面的等效反射率 = ρd + τ²·ρb / (1 − ρd·ρb)：黑板幾乎只有 ρd，白板會亮三倍左右。
+  //   ρb 只算板材：光纖的洞不反光，所以乘上 (1 − holeFill)，holeFill 是洞佔板面的比例（沒給就當 0）。
   function ambientLevels(o) {
     var E = Math.max(0, num(first(o.ambient, o.E), 0));
     var nits = Math.max(1e-6, num(o.panelNits, 400));
     var board = CONST.boards[o.boardColor] || CONST.boards.black;
     var base = E / (Math.PI * nits);
+    var hole = num(o.holeFill, 0);
+    hole = hole < 0 ? 0 : (hole > 1 ? 1 : hole);
+    var rd = CONST.diffuserRho, tau2 = CONST.diffuserTau * CONST.diffuserTau;
+    var dl = [0, 0, 0];
+    for (var c = 0; c < 3; c++) {
+      var rb = board.rho * board.tint[c] * (1 - hole);
+      dl[c] = (rd + tau2 * rb / (1 - rd * rb)) * base;
+    }
     return {
       ambientIn: CONST.roomRho * base,
       boardL: [board.rho * board.tint[0] * base, board.rho * board.tint[1] * base, board.rho * board.tint[2] * base],
-      diffuserL: CONST.diffuserRho * base
+      diffuserL: dl
     };
+  }
+
+  // ---------------------------------------------------------------- 霧面屏上的光斑
+
+  // 無限大的光纖陣列、每根都是 Lo = 1 時，霧面屏上一點 (px, py) 的 Σ K̃_h（px、py 是相對某一根光纖中心的位置，mm）。
+  // 乘上 τ·sin²θa·T 就是那一點的相對亮度。光斑重疊非常多（要加總的鄰居超過 6 萬根）時，
+  // 屏上已經是均勻的，直接回傳平均值（填充率）。
+  function latticeSum(kernel, pitchX, pitchY, stagger, px, py) {
+    var rMax = kernel.rMax;
+    if (!(pitchX > 0) || !(pitchY > 0)) return 0;
+    var J = Math.ceil((rMax + Math.abs(py)) / pitchY), I = Math.ceil((rMax + Math.abs(px)) / pitchX) + 1;
+    if ((2 * I + 1) * (2 * J + 1) > 60000) return Math.PI * kernel.a * kernel.a / (pitchX * pitchY);
+    var sum = 0;
+    for (var j = -J; j <= J; j++) {
+      var dy = j * pitchY - py;
+      var off = (stagger && (j & 1)) ? 0.5 * pitchX : 0;
+      for (var i = -I; i <= I; i++) {
+        var dx = i * pitchX + off - px;
+        var r2 = dx * dx + dy * dy;
+        if (r2 < rMax * rMax) sum += kernelAt(kernel, Math.sqrt(r2));
+      }
+    }
+    return sum;
+  }
+
+  // 滿版白時，霧面屏上最亮和最暗的地方各是 Σ K̃_h 多少：{ peak, floor }。
+  // 光斑分開時最亮在光纖正前方；光斑開始重疊後，最亮處可能落在兩根或幾根之間。
+  // 所以在一個晶格的四分之一（方格和交錯排列都可以用對稱補成整格）裡掃一遍，取最大和最小。
+  // 掃幾格看要加總的鄰居有多少：鄰居多表示屏上已經很均勻，少掃幾點就夠。和 40 × 40 格的細掃相比，最亮處最多低估約 6%。
+  function spotRange(kernel, pitchX, pitchY, layout) {
+    var st = layout === 'stagger';
+    if (!(pitchX > 0) || !(pitchY > 0)) return { peak: 0, floor: 0 };
+    var nb = (2 * (Math.ceil(kernel.rMax / pitchX) + 1) + 1) * (2 * Math.ceil(kernel.rMax / pitchY) + 1);
+    var N = Math.floor(Math.sqrt(60000 / nb));
+    N = N < 2 ? 2 : (N > 12 ? 12 : N);
+    var peak = 0, floor = Infinity;
+    for (var iy = 0; iy <= N; iy++) {
+      for (var ix = 0; ix <= N; ix++) {
+        var v = latticeSum(kernel, pitchX, pitchY, st, ix / N * pitchX / 2, iy / N * pitchY / 2);
+        if (v > peak) peak = v;
+        if (v < floor) floor = v;
+      }
+    }
+    if (!isFinite(floor)) floor = 0;
+    return { peak: peak, floor: floor };
+  }
+
+  // ---------------------------------------------------------------- 模糊直徑
+
+  // 面板上的一個點，最後在 B 板攤成多大的一團（mm）：和它一樣糊的均勻圓盤的直徑。
+  // 用來判斷圖片的格子會不會糊在一起（拿它和一格的邊長比）。參數：{ a（纖芯半徑）, na, gap, diffDist（沒蓋描圖紙就不給或給 0）}。
+  //
+  //   收光核 K̃_g 是「纖芯圓盤」和「接收圓錐在面板上的分布 f」的摺積，f(s) ∝ g²/(g² + s²)²（s ≤ g·tanθa）。
+  //   摺積的均方半徑相加：σ² = a²/2 + κ·g²。
+  //   κ 來自 f 的均方半徑：令 t = s²/(g² + s²)，∫f·s²·dA / ∫f·dA = g²·∫t/(1 − t) dt / sin²θa
+  //     = g²·(−ln(1 − NA²)/NA² − 1)，所以 κ = −ln(1 − NA²)/NA² − 1（NA = 0.5 時是 0.151）。
+  //   直徑 D 的均勻圓盤均方半徑是 D²/8，所以一樣糊的圓盤直徑 D = √(8σ²) = √((2a)² + 8κ·g²)；g = 0 時就是纖芯直徑。
+  //   蓋描圖紙時，光從端面到紙上（距離 h）照同一個核再攤開一次，比貼著端面多出 8κ·h²：
+  //     D = √((2a)² + 8κ·(g² + h²))。h = 0 時和直接看一樣。
+  //   沒有算光纖的疏密：洞距比這個直徑大時，畫面先受洞距限制。
+  function blurDiameter(o) {
+    o = o || {};
+    var a = Math.max(0, num(o.a, 0));
+    var na = clampNA(o.na);
+    var g = Math.max(0, num(o.gap, 0));
+    var h = Math.max(0, num(first(o.diffDist, o.h), 0));
+    var T = na * na;
+    var kappa = -Math.log(1 - T) / T - 1;
+    return Math.sqrt(4 * a * a + 8 * kappa * (g * g + h * h));
   }
 
   // ---------------------------------------------------------------- 讀數
@@ -581,10 +666,19 @@
     var trans = transmission({ lengthM: lengthM });
     var transMean = (trans[0] + trans[1] + trans[2]) / 3;
     var transLum = LUMA[0] * trans[0] + LUMA[1] * trans[1] + LUMA[2] * trans[2];
-    var amb = ambientLevels({ ambient: E, panelNits: panelNits, boardColor: p.boardColor });
+    var holeFill = cell > 0 ? Math.min(1, Math.PI * d * d / 4 / cell) : 0;   // 洞（外徑）佔板面的比例
+    var amb = ambientLevels({ ambient: E, panelNits: panelNits, boardColor: p.boardColor, holeFill: holeFill });
     var boardLum = LUMA[0] * amb.boardL[0] + LUMA[1] * amb.boardL[1] + LUMA[2] * amb.boardL[2];
+    var paperLum = LUMA[0] * amb.diffuserL[0] + LUMA[1] * amb.diffuserL[1] + LUMA[2] * amb.diffuserL[2];
     var diffuserRel = CONST.diffuserTau * sin2 * transLum * fill;
+    // 霧面屏上最亮、最暗的地方（滿版白）。光斑分開時最亮處遠高於整塊平均，看不看得到要用最亮處判斷。
+    var spots = spotRange(buildKernel({ a: Math.max(1e-6, a), gap: h, na: na }), pitchX, pitchY, layout);
+    var spotPeakRel = CONST.diffuserTau * sin2 * transLum * spots.peak;
+    var spotFloorRel = CONST.diffuserTau * sin2 * transLum * spots.floor;
+    var edge = CONST.eyeEdgeDeg * DEG;
     var mc = maxCounts({ W: W, H: H, margin: margin, d: d, layout: layout });
+    var blurDirectD = blurDiameter({ a: a, na: na, gap: gap });
+    var blurDiffuserD = blurDiameter({ a: a, na: na, gap: gap, diffDist: h });
 
     return {
       n: n, cols: cols, rows: rows, pitchX: pitchX, pitchY: pitchY,
@@ -599,7 +693,7 @@
       directNits: transLum * panelNits,
       diffuserNits: diffuserRel * panelNits,
       boardNits: boardLum * panelNits,
-      diffuserAmbientNits: amb.diffuserL * panelNits,
+      diffuserAmbientNits: paperLum * panelNits,
       totalLengthM: n * lengthM,
       eyeFullRadiusMm: eyeDist * tanT,
       maxCols: mc.maxCols, maxRows: mc.maxRows, capped: mc.capped,
@@ -612,7 +706,19 @@
       diffuserRel: diffuserRel,              // 滿版白時霧面屏平均亮度 ÷ 面板亮度
       ambientIn: amb.ambientIn,              // 以下三個是相對輻亮度（面板全白 = 1）
       boardL: amb.boardL,
-      diffuserAmbientL: amb.diffuserL
+      diffuserAmbientL: amb.diffuserL,       // RGB（板子有顏色時，透出來的反光也帶顏色）
+      holeFill: holeFill,
+      directAvgNits: fill * transLum * panelNits,   // 直接看、滿版白時整塊板的平均亮度（亮點 × 填充率）
+      spotPeakRel: spotPeakRel,              // 滿版白時霧面屏上最亮處 ÷ 面板亮度
+      spotPeakNits: spotPeakRel * panelNits,
+      spotFloorRel: spotFloorRel,            // 滿版白時霧面屏上最暗處 ÷ 面板亮度
+      spotFloorNits: spotFloorRel * panelNits,
+      // 模糊直徑（mm）：面板上的一個點在 B 板攤成多大的一團。直接看只算面板這一側，蓋描圖紙再加紙上攤開的那一段
+      blurDirectD: blurDirectD,
+      blurDiffuserD: blurDiffuserD,
+      // 直接看時，亮點從哪裡開始變暗、到哪裡完全看不到（離板子中心，mm）；eyeFullRadiusMm 是剩一半的位置
+      eyeDimStartMm: eyeDist * Math.tan(Math.max(0, theta - edge)),
+      eyeDarkMm: eyeDist * Math.tan(Math.min(89 * DEG, theta + edge))
     };
   }
 
@@ -641,6 +747,9 @@
     spacingOK: spacingOK,
     kernelValue: kernelValue,
     ambientLevels: ambientLevels,
+    latticeSum: latticeSum,
+    spotRange: spotRange,
+    blurDiameter: blurDiameter,
     smoothstep: smoothstep
   };
 

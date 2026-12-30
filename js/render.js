@@ -1,7 +1,7 @@
 /*
  * 光纖板模擬器｜繪圖 FOP.render
  *
- * drawInput   A 板：板面、光纖端面、發光面板（可透視）
+ * drawInput   A 板：板面、光纖端面、發光面板（可透視；面板可以正面朝上或翻面蓋著，翻面有動畫）
  * drawOutput  B 板：用浮點累加緩衝區算每個像素的線性亮度，再轉 sRGB
  * drawSection 剖面示意圖：照比例畫相鄰幾根光纖的收光與出光
  *
@@ -18,11 +18,15 @@
 
   var STAGE = '#0c0b0d';
   var STAGE_U32 = 0xff0d0b0c;                 // 同一個顏色，小端序 ABGR
-  // A 板與剖面圖是示意畫面，板材用固定的顯示色（B 板才照環境光算）。
+  // 剖面圖是示意畫面，板材用固定的顯示色（A、B 兩塊板子的正面都照環境光算）。
   var BOARD_SHOW = { black: '#1d1c20', wood: '#6a5238', white: '#b4b1ab' };
   var FIT_PAD = 0.035;                        // 看整塊板時，四周留的空白（板寬的比例）
   var LUT_N = 2048;                           // 像素核的查表格數（r² 等距）
   var SPLAT_BUDGET = 5e6;                     // 霧面屏一次重繪大約可以花的像素累加次數
+  // 翻面動畫（進度 p 從 0 到 1）分兩段。蓋上去：前 FLIP_TURN 是面板翻過去，剩下的是背面淡出、露出光纖看到的螢幕。
+  // 翻回正面：順序反過來（先淡入背面，再翻）。面板落到板子上的那一刻（p = FLIP_TURN）光才進得了光纖。
+  var FLIP_TURN = 0.8;
+  var BACK_FILL = '#2c2b31';                  // 面板背面的顏色
 
   // ---------------------------------------------------------------- 小工具
 
@@ -174,7 +178,7 @@
 
   // ---------------------------------------------------------------- 面板
 
-  // 把面板的點陣圖畫到畫布上。mirrorW > 0 時對板子的中線左右翻（比對原圖、接線左右相反時用）。
+  // 把面板的點陣圖畫到畫布上。mirrorW > 0 時對板子的中線左右翻（比對原圖、接法會讓圖左右相反時用）。
   function drawPanelImage(ctx, scene, t, alpha, mirrorW) {
     var pn = scene.panel;
     if (!pn || !pn.canvas) return;
@@ -196,6 +200,60 @@
 
   // ---------------------------------------------------------------- A 板
 
+  // 面板的背面：一塊深灰色的板子，中間寫「面板背面」。alpha 是整塊的不透明度。
+  function drawBack(ctx, x, y, w, h, dpr, alpha) {
+    if (!(alpha > 0)) return;
+    ctx.save();
+    ctx.globalAlpha = alpha > 1 ? 1 : alpha;
+    ctx.fillStyle = BACK_FILL;
+    ctx.fillRect(x, y, w, h);
+    ctx.lineWidth = Math.max(1, dpr);
+    ctx.strokeStyle = 'rgba(255,255,255,.14)';
+    var inset = Math.min(w, h) * 0.06;
+    ctx.strokeRect(x + inset, y + inset, w - 2 * inset, h - 2 * inset);
+    var fs = Math.round(Math.min(15 * dpr, w / 6));
+    if (fs >= 9 * dpr && h > 3 * fs) {
+      ctx.font = '500 ' + fs + 'px ' + FONT;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(236,232,228,.72)';
+      ctx.fillText('面板背面', x + w / 2, y + h / 2);
+    }
+    ctx.restore();
+  }
+
+  // 翻面動畫中的面板：繞左右向的軸轉 angle（0 = 正面朝上，π = 蓋著）。
+  // 從上面看，面板的高度縮成 |cos|；前半圈看到螢幕，後半圈看到背面。抬起來時稍微放大、底下有影子。
+  function drawFlipping(ctx, scene, t, dpr, angle) {
+    var pn = scene.panel, s = t.scale;
+    var px = t.ox + pn.x * s, py = t.oy + pn.y * s, pw = pn.w * s, ph = pn.h * s;
+    var cx = px + pw / 2, cy = py + ph / 2;
+    var c = Math.cos(angle), lift = Math.sin(angle);
+    var sy = Math.max(0.012, Math.abs(c)), k = 1 + 0.06 * lift;
+    var w = pw * k, h = ph * k * sy, off = 9 * dpr * lift;
+    ctx.save();
+    ctx.globalAlpha = 0.5 * lift;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(cx - w / 2 + off, cy - h / 2 + off, w, h);
+    ctx.restore();
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(k, k * sy);
+    ctx.translate(-cx, -cy);
+    if (c > 0) drawPanelImage(ctx, scene, t, 1, 0);
+    else drawBack(ctx, px, py, pw, ph, dpr, 1);
+    ctx.restore();
+    ctx.lineWidth = Math.max(1.5, 1.5 * dpr);
+    ctx.strokeStyle = 'rgba(255,255,255,.95)';
+    ctx.strokeRect(cx - w / 2, cy - h / 2, w, h);
+  }
+
+  function easeInOut(x) { return x <= 0 ? 0 : (x >= 1 ? 1 : x * x * (3 - 2 * x)); }
+
+  // A 板。面板蓋著（scene.panel.face = 'down'）時畫的是「光纖看到的螢幕」：光纖從下面往上看，圖是正的。
+  // 面板正面朝上（'up'）時畫的是你從上面看到的樣子：螢幕朝上、看得到圖，底下的光纖被面板的背面擋住。
+  // scene.panel.flip = { p, to } 是翻面動畫的進度。
+  // 面板照原本的亮度畫（面板全白 = 螢幕全白），板面和 B 板一樣照環境光算，兩塊板子才能直接比亮暗。
   function drawInput(canvas, scene, view) {
     var ctx = canvas.getContext('2d');
     var cw = canvas.width, ch = canvas.height;
@@ -203,23 +261,36 @@
     var t = transform(cw, ch, scene.W, scene.H, view), s = t.scale;
     var fibers = scene.fibers, pn = scene.panel;
 
+    // 現在畫哪一種：'down' 蓋著、'up' 正面朝上、'flip' 正在翻。backAlpha：蓋著的面板上面，背面還剩多少沒淡出。
+    var mode = pn && pn.face === 'up' ? 'up' : 'down', angle = 0, backAlpha = 0;
+    var fl = pn && pn.flip ? pn.flip : null;
+    if (fl) {
+      var p = fl.p < 0 ? 0 : (fl.p > 1 ? 1 : fl.p);
+      if (fl.to === 'down') {
+        if (p < FLIP_TURN) { mode = 'flip'; angle = easeInOut(p / FLIP_TURN) * Math.PI; }
+        else { mode = 'down'; backAlpha = 1 - (p - FLIP_TURN) / (1 - FLIP_TURN); }
+      } else if (p < 1 - FLIP_TURN) {
+        mode = 'down'; backAlpha = p / (1 - FLIP_TURN);
+      } else {
+        mode = 'flip'; angle = (1 - easeInOut((p - (1 - FLIP_TURN)) / FLIP_TURN)) * Math.PI;
+      }
+    }
+
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     ctx.fillStyle = STAGE;
     ctx.fillRect(0, 0, cw, ch);
-    ctx.fillStyle = BOARD_SHOW[scene.boardColor] || BOARD_SHOW.black;
+    var bl = scene.levels && scene.levels.boardL ? scene.levels.boardL : [0, 0, 0];
+    ctx.fillStyle = css(bl[0], bl[1], bl[2]);
     ctx.fillRect(t.ox, t.oy, scene.W * s, scene.H * s);
 
     var aPx = scene.a * s, dPx = scene.d * s / 2;
     var visible = countVisible(fibers, t, cw, ch, scene.d / 2);
     var vector = aPx * 2 >= 5 && visible <= 4000;
+    var seeThrough = mode === 'down' && scene.xray && pn;
 
-    if (scene.xray && pn) {
-      // 透視：面板調暗墊在下面，光纖畫在上面。（不用半透明，白色板才不會把圖片洗白。）
-      drawPanelImage(ctx, scene, t, 1, 0);
-      ctx.fillStyle = 'rgba(12,11,13,.45)';
-      ctx.fillRect(t.ox + pn.x * s, t.oy + pn.y * s, pn.w * s, pn.h * s);
-    }
+    // 蓋著、又要畫光纖時，面板墊在下面、光纖畫在上面；其他情況面板蓋住它底下的光纖。
+    if (seeThrough) drawPanelImage(ctx, scene, t, 1, 0);
 
     if (vector) {
       drawFibersVector(ctx, scene, t, cw, ch, dpr);
@@ -227,9 +298,10 @@
       drawFibersDots(ctx, scene, t, cw, ch);
     }
 
-    // 收光範圍：每根光纖在面板上看到的那一圈。
+    // 收光範圍：每根光纖在面板上看到的那一圈。先畫深色底線再畫黃線，亮的、暗的圖上都看得到。
+    // 面板正面朝上或正在翻的時候不畫：光纖看到的是背面。
     var fpPx = scene.kernelIn.rMax * s;
-    if (scene.xray && visible <= 4000 && fpPx >= 3 && pn) {
+    if (seeThrough && visible <= 4000 && fpPx >= 3) {
       var X = fibers.x, Y = fibers.y, n = fibers.n;
       ctx.beginPath();
       for (var k = 0; k < n; k++) {
@@ -239,24 +311,52 @@
         ctx.arc(fx, fy, fpPx, 0, 6.2832);
       }
       // 圈圈很小或互相重疊很多時畫淡一點，免得蓋掉圖片。
+      var fa = fpPx > 2.5 * dPx ? 0.34 : (fpPx < 9 * dpr ? 0.5 : 0.7);
+      ctx.lineWidth = Math.max(2, dpr * 1.75);
+      ctx.strokeStyle = 'rgba(0,0,0,' + (fa * 0.5).toFixed(2) + ')';
+      ctx.stroke();
       ctx.lineWidth = Math.max(1, dpr * 0.75);
-      ctx.strokeStyle = 'rgba(255,214,110,' + (fpPx > 2.5 * dPx ? 0.3 : (fpPx < 9 * dpr ? 0.42 : 0.62)) + ')';
+      ctx.strokeStyle = 'rgba(255,214,110,' + fa + ')';
       ctx.stroke();
     }
 
-    if (!scene.xray) drawPanelImage(ctx, scene, t, 1, 0);
-
-    if (pn) {
+    if (pn && mode === 'flip') {
+      drawFlipping(ctx, scene, t, dpr, angle);
+    } else if (pn) {
+      var px = t.ox + pn.x * s, py = t.oy + pn.y * s, pw = pn.w * s, ph = pn.h * s;
+      if (mode === 'up') {
+        // 正面朝上：螢幕蓋住底下的光纖。要畫光纖時，在螢幕上淡淡描出洞的位置（只有外圈，裡面不上色）。
+        drawPanelImage(ctx, scene, t, 1, 0);
+        if (scene.xray && vector) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(px, py, pw, ph);
+          ctx.clip();
+          strokeFiberRings(ctx, scene, t, cw, ch, dpr, 0.45);
+          ctx.restore();
+        }
+      } else {
+        if (!scene.xray) drawPanelImage(ctx, scene, t, 1, 0);
+        drawBack(ctx, px, py, pw, ph, dpr, backAlpha);
+      }
       // 面板外框
       ctx.lineWidth = Math.max(1.5, 1.5 * dpr);
       ctx.strokeStyle = scene.dragging ? 'rgba(255,255,255,.95)' : 'rgba(255,255,255,.62)';
-      ctx.strokeRect(t.ox + pn.x * s, t.oy + pn.y * s, pn.w * s, pn.h * s);
+      ctx.strokeRect(px, py, pw, ph);
+      if (mode === 'up') {
+        // 標籤貼在面板看得到的那一塊的左上角；畫布太窄放不下長的那句，就用短的。
+        var lx = Math.max(px, 0) + 8 * dpr, ly = Math.max(py, 0) + 8 * dpr;
+        var room = Math.min(px + pw, cw) - lx - 8 * dpr;
+        var long = '正面朝上：光纖被面板的背面擋住';
+        ctx.save();
+        ctx.font = '500 ' + Math.round(13 * dpr) + 'px ' + FONT;
+        var fits = ctx.measureText(long).width + 14 * dpr <= room;
+        ctx.restore();
+        if (ly + 24 * dpr < Math.min(py + ph, ch)) tag(ctx, fits ? long : '正面朝上', lx, ly, dpr);
+      }
     }
-    // 板子外框（面板半透明時才看得出板子在哪）
-    ctx.lineWidth = Math.max(1, dpr);
-    ctx.strokeStyle = 'rgba(255,255,255,.16)';
-    ctx.strokeRect(t.ox + 0.5, t.oy + 0.5, scene.W * s - 1, scene.H * s - 1);
-    return { visible: visible, vector: vector };
+    outline(ctx, t, scene, dpr);
+    return { visible: visible, vector: vector, mode: mode, angle: angle, backAlpha: backAlpha };
   }
 
   // 光纖夠大、數量不多：一根一根畫。纖芯的顏色是這根光纖收到的光。
@@ -264,16 +364,6 @@
     var fibers = scene.fibers, X = fibers.x, Y = fibers.y, n = fibers.n, s = t.scale;
     var aPx = scene.a * s, dPx = scene.d * s / 2, inp = scene.input;
     var k, fx, fy;
-    // 孔（外徑）
-    ctx.beginPath();
-    for (k = 0; k < n; k++) {
-      fx = X[k] * s + t.ox; fy = Y[k] * s + t.oy;
-      if (fx + dPx <= 0 || fx - dPx >= cw || fy + dPx <= 0 || fy - dPx >= ch) continue;
-      ctx.moveTo(fx + dPx, fy);
-      ctx.arc(fx, fy, dPx, 0, 6.2832);
-    }
-    ctx.fillStyle = 'rgba(0,0,0,.72)';
-    ctx.fill();
     // 纖芯
     for (k = 0; k < n; k++) {
       fx = X[k] * s + t.ox; fy = Y[k] * s + t.oy;
@@ -283,7 +373,14 @@
       ctx.arc(fx, fy, aPx, 0, 6.2832);
       ctx.fill();
     }
-    // 外圈細線
+    strokeFiberRings(ctx, scene, t, cw, ch, dpr, 1);
+  }
+
+  // 光纖的外圈：深色線外面再疊一條淺色細線，不管底下的圖是亮是暗都看得出一根一根的位置。
+  // fade < 1 時整個畫淡一點（面板正面朝上時，在螢幕上描出底下的洞用）。
+  function strokeFiberRings(ctx, scene, t, cw, ch, dpr, fade) {
+    var fibers = scene.fibers, X = fibers.x, Y = fibers.y, n = fibers.n, s = t.scale;
+    var dPx = scene.d * s / 2, k, fx, fy;
     ctx.beginPath();
     for (k = 0; k < n; k++) {
       fx = X[k] * s + t.ox; fy = Y[k] * s + t.oy;
@@ -291,8 +388,12 @@
       ctx.moveTo(fx + dPx, fy);
       ctx.arc(fx, fy, dPx, 0, 6.2832);
     }
+    var small = dPx < 7 * dpr;
+    ctx.lineWidth = Math.max(2, dpr * (small ? 1.5 : 2));
+    ctx.strokeStyle = 'rgba(0,0,0,' + ((small ? 0.5 : 0.6) * fade).toFixed(3) + ')';
+    ctx.stroke();
     ctx.lineWidth = Math.max(1, dpr * 0.75);
-    ctx.strokeStyle = 'rgba(255,255,255,' + (dPx < 7 * dpr ? 0.3 : 0.45) + ')';
+    ctx.strokeStyle = 'rgba(255,255,255,' + ((small ? 0.5 : 0.62) * fade).toFixed(3) + ')';
     ctx.stroke();
   }
 
@@ -321,41 +422,15 @@
 
   // ---------------------------------------------------------------- B 板
 
-  // 回傳 { exposure, mean, peak, p995, ds, visible, region, ms }。
-  //   exposure 實際用的畫面調亮倍率；mean 板子範圍內的平均線性亮度（RGB，還沒乘 exposure）；
-  //   ds 緩衝區縮小幾倍；region 板子在畫布上的範圍 [x, y, w, h]（裝置像素）。
-  function drawOutput(canvas, scene, view) {
-    var t0 = (root.performance && performance.now) ? performance.now() : 0;
-    var ctx = canvas.getContext('2d');
-    var cw = canvas.width, ch = canvas.height;
-    var dpr = cw / Math.max(1, canvas.clientWidth || cw);
-    var t = transform(cw, ch, scene.W, scene.H, view), s = t.scale;
-
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = STAGE;
-    ctx.fillRect(0, 0, cw, ch);
-
+  // 算出畫布上板子範圍內每個像素的線性亮度（還沒乘畫面調亮的倍率）。
+  //   回傳 { buf, bw, bh, npx, ds, x0, y0, rw, rh, peak, mean, visible, base }；板子完全在畫面外時回傳 null。
+  //   buf 每像素 4 格，前 3 格是 RGB；ds 是緩衝區縮小幾倍；base 是沒有光纖的地方的亮度（環境光，取最亮色頻）。
+  function computeField(scene, t, cw, ch) {
+    var s = t.scale;
     var x0 = clampInt(Math.round(t.ox), 0, cw), y0 = clampInt(Math.round(t.oy), 0, ch);
     var x1 = clampInt(Math.round(t.ox + scene.W * s), 0, cw), y1 = clampInt(Math.round(t.oy + scene.H * s), 0, ch);
     var rw = x1 - x0, rh = y1 - y0;
-    var res = { exposure: 1, mean: [0, 0, 0], peak: 0, p995: 0, ds: 1, visible: 0, region: [x0, y0, rw, rh], ms: 0 };
-    if (rw < 1 || rh < 1) return res;
-
-    if (scene.compare) {
-      // 按住比對：面板圖片照接線方向直接貼上來，代表光纖無限密、沒有損失時會看到的。
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(x0, y0, rw, rh);
-      ctx.clip();
-      ctx.fillStyle = '#000';
-      ctx.fillRect(x0, y0, rw, rh);
-      drawPanelImage(ctx, scene, t, 1, scene.mapMode === 'mirror' ? scene.W : 0);
-      ctx.restore();
-      tag(ctx, '面板上的原圖', x0 + 8 * dpr, y0 + 8 * dpr, dpr);
-      outline(ctx, t, scene, dpr);
-      return res;
-    }
+    if (rw < 1 || rh < 1) return null;
 
     var diff = !!scene.diffuser;
     var kernel = scene.kernelOut;
@@ -373,23 +448,23 @@
     var bw = Math.ceil(rw / ds), bh = Math.ceil(rh / ds), npx = bw * bh;
     var buf = getAcc(npx);
     var kpx = pxKernel(kernel, s / ds, !soft);
-    res.ds = ds;
-    res.visible = splat(buf, bw, bh, scene.fibers, scene.output, diff ? null : scene.eye,
+    var visible = splat(buf, bw, bh, scene.fibers, scene.output, diff ? null : scene.eye,
       s / ds, (t.ox - x0) / ds, (t.oy - y0) / ds, kpx, diff);
 
-    // 第一趟：把累加值換成每個像素真正的線性亮度，順便記最大值與平均。
-    var i, o, r, g, b, m, peak = 0, sR = 0, sG = 0, sB = 0;
+    // 把累加值換成每個像素真正的線性亮度，順便記最大值與平均。
+    var i, o, r, g, b, m, peak = 0, sR = 0, sG = 0, sB = 0, base;
     if (diff) {
-      // 霧面屏：Ld = τ·sin²θa·ΣLo·K̃_h，再加環境光照在屏上的亮度。
+      // 霧面屏：Ld = τ·sin²θa·ΣLo·K̃_h，再加環境光照在屏上的亮度（含後面板子透出來的反光，所以是 RGB）。
       var kk = scene.tau * Math.sin(kernel.theta) * Math.sin(kernel.theta);
-      var dl = scene.levels.diffuserL;
+      var dl = scene.levels.diffuserL, d0 = dl[0], d1 = dl[1], d2 = dl[2];
       for (i = 0, o = 0; i < npx; i++, o += 4) {
-        r = dl + kk * buf[o]; g = dl + kk * buf[o + 1]; b = dl + kk * buf[o + 2];
+        r = d0 + kk * buf[o]; g = d1 + kk * buf[o + 1]; b = d2 + kk * buf[o + 2];
         buf[o] = r; buf[o + 1] = g; buf[o + 2] = b;
         m = r > g ? (r > b ? r : b) : (g > b ? g : b);
         if (m > peak) peak = m;
         sR += r; sG += g; sB += b;
       }
+      base = Math.max(d0, d1, d2);
     } else {
       // 直接看：纖芯圓盤內是 Lo·v，其他地方是被環境光照亮的板面。
       var bl = scene.levels.boardL, b0 = bl[0], b1 = bl[1], b2 = bl[2], c;
@@ -403,26 +478,104 @@
         if (m > peak) peak = m;
         sR += r; sG += g; sB += b;
       }
+      base = Math.max(b0, b1, b2);
     }
-    res.mean = [sR / npx, sG / npx, sB / npx];
-    res.peak = peak;
+    return {
+      buf: buf, bw: bw, bh: bh, npx: npx, ds: ds, x0: x0, y0: y0, rw: rw, rh: rh,
+      peak: peak, mean: [sR / npx, sG / npx, sB / npx], visible: visible, base: base
+    };
+  }
 
-    // 曝光
-    var e = 1;
-    if (scene.exposure === 'auto' && peak > 0) {
-      var p995 = percentile(buf, bw, bh, peak, 0.995);
-      res.p995 = p995;
-      // 亮點佔不到 0.5% 的畫面時，第 99.5 百分位會落在板面上；用最大值的一半墊底，免得亮點全部過曝。
-      var ref = Math.max(p995, 0.5 * peak);
-      e = 0.9 / ref;
-      if (!(e > 1)) e = 1;
-      if (e > 5000) e = 5000;
+  // 自動調亮的倍率：讓第 99.5 百分位落在 0.9。
+  // 亮點佔不到 0.5% 的畫面時，第 99.5 百分位會落在板面上；用最大值的一半墊底，免得亮點全部過曝。
+  function exposureOf(f) {
+    if (!f || !(f.peak > 0)) return { e: 1, p995: 0, ref: 0, base: f ? f.base : 0 };
+    var p995 = percentile(f.buf, f.bw, f.bh, f.peak, 0.995);
+    var ref = Math.max(p995, 0.5 * f.peak);
+    var e = 0.9 / ref;
+    if (!(e > 1)) e = 1;
+    if (e > 5000) e = 5000;
+    return { e: e, p995: p995, ref: ref, base: f.base };
+  }
+
+  // 自動調亮的倍率用「看整塊板」的畫面算，放大、平移時沿用同一個倍率（同一塊板子不會越看越亮）。
+  // scene.rev 是 app 給的版本號：會影響 B 板亮度的東西一變就加一。沒給版本號就每次重算。
+  var expCache = { key: null, val: null };
+
+  // 回傳 { exposure, mean, peak, p995, ds, visible, region, ms, ambientShare }。
+  //   exposure 實際用的畫面調亮倍率；mean 板子範圍內的平均線性亮度（RGB，還沒乘 exposure）；
+  //   ds 緩衝區縮小幾倍；region 板子在畫布上的範圍 [x, y, w, h]（裝置像素）；
+  //   ambientShare 調亮時當作「全白」的那個亮度裡，環境光佔多少（接近 1 表示畫面幾乎都是房間的光）。
+  function drawOutput(canvas, scene, view) {
+    var t0 = (root.performance && performance.now) ? performance.now() : 0;
+    var ctx = canvas.getContext('2d');
+    var cw = canvas.width, ch = canvas.height;
+    var dpr = cw / Math.max(1, canvas.clientWidth || cw);
+    var t = transform(cw, ch, scene.W, scene.H, view), s = t.scale;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = STAGE;
+    ctx.fillRect(0, 0, cw, ch);
+
+    var res = { exposure: 1, mean: [0, 0, 0], peak: 0, p995: 0, ds: 1, visible: 0, region: [0, 0, 0, 0], ms: 0, ambientShare: 0 };
+
+    if (scene.compare) {
+      // 按住比對：面板圖片照接線方向直接貼上來，代表光纖無限密、沒有損失時會看到的。
+      var cx0 = clampInt(Math.round(t.ox), 0, cw), cy0 = clampInt(Math.round(t.oy), 0, ch);
+      var cx1 = clampInt(Math.round(t.ox + scene.W * s), 0, cw), cy1 = clampInt(Math.round(t.oy + scene.H * s), 0, ch);
+      res.region = [cx0, cy0, cx1 - cx0, cy1 - cy0];
+      if (cx1 - cx0 < 1 || cy1 - cy0 < 1) return res;
+      var mirror = scene.mapMode === 'mirror';
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(cx0, cy0, cx1 - cx0, cy1 - cy0);
+      ctx.clip();
+      ctx.fillStyle = '#000';
+      ctx.fillRect(cx0, cy0, cx1 - cx0, cy1 - cy0);
+      drawPanelImage(ctx, scene, t, 1, mirror ? scene.W : 0);
+      ctx.restore();
+      tag(ctx, mirror ? '原圖（照這個接法，左右相反）' : '面板上的原圖', cx0 + 8 * dpr, cy0 + 8 * dpr, dpr);
+      outline(ctx, t, scene, dpr);
+      return res;
     }
+
+    // 曝光：先決定倍率。看整塊板時直接用這一格畫面算；放大或平移時用「看整塊板」的結果。
+    var auto = scene.exposure === 'auto', ex = null, key = null;
+    var whole = Math.abs(view.zoom - 1) < 1e-9;
+    if (auto) {
+      if (scene.rev !== undefined) {
+        key = [scene.rev, scene.diffuser ? 1 : 0, cw, ch, scene.W, scene.H].join('|');
+        if (expCache.key === key) ex = expCache.val;
+      }
+      if (!ex && !whole) {
+        ex = exposureOf(computeField(scene, transform(cw, ch, scene.W, scene.H, { cx: scene.W / 2, cy: scene.H / 2, zoom: 1 }), cw, ch));
+        if (key) { expCache.key = key; expCache.val = ex; }
+      }
+    }
+
+    var f = computeField(scene, t, cw, ch);
+    if (!f) return res;
+    res.region = [f.x0, f.y0, f.rw, f.rh];
+    res.ds = f.ds;
+    res.visible = f.visible;
+    res.mean = f.mean;
+    res.peak = f.peak;
+    if (auto && !ex) {
+      ex = exposureOf(f);
+      if (key) { expCache.key = key; expCache.val = ex; }
+    }
+    var e = ex ? ex.e : 1;
     res.exposure = e;
+    if (ex) {
+      res.p995 = ex.p995;
+      res.ambientShare = ex.ref > 0 ? Math.min(1, ex.base / ex.ref) : 0;
+    }
 
-    // 第二趟：線性光 → sRGB
+    // 線性光 → sRGB
+    var buf = f.buf, bw = f.bw, bh = f.bh, npx = f.npx, ds = f.ds, x0 = f.x0, y0 = f.y0, rw = f.rw, rh = f.rh;
     var im = getImage(ctx, 'B', bw, bh), u32 = im.u32, ke = e * 4095;
-    var ri, gi, bi;
+    var i, o, ri, gi, bi;
     for (i = 0, o = 0; i < npx; i++, o += 4) {
       ri = (buf[o] * ke + 0.5) | 0; gi = (buf[o + 1] * ke + 0.5) | 0; bi = (buf[o + 2] * ke + 0.5) | 0;
       if (ri > 4095) ri = 4095;
@@ -474,9 +627,10 @@
     return peak;
   }
 
+  // 板子的外框。黑色板子在暗的房間裡和舞台幾乎同色，靠這條線才看得出板子在哪。
   function outline(ctx, t, scene, dpr) {
     ctx.lineWidth = Math.max(1, dpr);
-    ctx.strokeStyle = 'rgba(255,255,255,.16)';
+    ctx.strokeStyle = 'rgba(255,255,255,.4)';
     ctx.strokeRect(t.ox + 0.5, t.oy + 0.5, scene.W * t.scale - 1, scene.H * t.scale - 1);
   }
 
@@ -502,7 +656,9 @@
 
   function fmt(v, dec) { return (+v).toFixed(dec); }
 
-  // 沿 x 方向切開、照比例畫。上半是 A 板：面板、間隙、收光光錐；下半是 B 板：出光光錐、描圖紙。
+  // 沿 x 方向切開、照比例畫。上半是 A 板：面板、間隙、收光的圓錐；下半是 B 板：出光的圓錐、描圖紙。
+  // 圖上把面板畫在上面、B 板畫在下面，和實物「面板翻面蓋在 A 板上」的擺法一樣。
+  // scene.lit === false（面板正面朝上，或還在翻）時，朝著光纖的是面板的背面：螢幕畫在面板的上緣，收光的圓錐改成灰色。
   function drawSection(canvas, scene) {
     var ctx = canvas.getContext('2d');
     var cssW = canvas.clientWidth || canvas.width;
@@ -520,14 +676,15 @@
     var SLAB = 3, STUB = 1.5;                       // 板厚以 3 mm 示意；光纖露出板子背面一小段
     var zt = Math.round(h * 0.43), zb = Math.round(h * 0.45);
     var coneShow = diff ? hd : Math.min(8, Math.max(2.5, g));
-    var s = Math.min(w / (3.6 * p), (zt - 30) / (g + SLAB + STUB), (zb - 36) / (coneShow + SLAB + STUB));
+    var FOOT = diff ? 44 : 36;                      // 最下面留給描圖紙上的光斑條、說明和比例尺
+    var s = Math.min(w / (3.6 * p), (zt - 30) / (g + SLAB + STUB), (zb - FOOT) / (coneShow + SLAB + STUB));
     var narrow = w < 560;
 
     var yE = 26;                                    // 面板的發光面
     var yA = yE + g * s;                            // A 板的光纖端面
     var yK1 = zt, yK2 = h - zb;                     // 光纖中間省略的那一段
-    var yEnd = diff ? h - 36 : h;                   // 描圖紙的位置（沒有描圖紙就畫到底）
-    var yB = diff ? yEnd - hd * s : h - 36 - coneShow * s;    // B 板的光纖端面
+    var yEnd = diff ? h - FOOT : h;                 // 描圖紙的位置（沒有描圖紙就畫到底）
+    var yB = diff ? yEnd - hd * s : h - FOOT - coneShow * s;  // B 板的光纖端面
     var yBs = yB - SLAB * s;
 
     var cols = F.cols, j0 = Math.floor(F.rows / 2), i0 = Math.floor(cols / 2);
@@ -543,9 +700,10 @@
     var inp = scene.input, outp = scene.output;
 
     // --- 面板 ---
-    var pn = scene.panel, covered = false;
+    var pn = scene.panel, covered = false, faceUp = scene.lit === false;
+    var pL = 0, pR = 0;
     if (pn && pn.canvas && Yc >= pn.y && Yc < pn.y + pn.h) {
-      var pL = xc + (pn.x - X0) * s, pR = pL + pn.w * s;
+      pL = xc + (pn.x - X0) * s; pR = pL + pn.w * s;
       var dL = Math.max(0, pL), dR = Math.min(w, pR);
       if (dR > dL) {
         covered = true;
@@ -553,11 +711,23 @@
         var srcX = (dL - pL) / (pR - pL) * cv.width, srcW = (dR - dL) / (pR - pL) * cv.width;
         var srcY = clampInt(Math.floor((Yc - pn.y) / pn.h * cv.height), 0, cv.height - 1);
         ctx.imageSmoothingEnabled = !pn.pixelArt;
-        ctx.drawImage(cv, srcX, srcY, Math.max(1e-3, srcW), 1, dL, yE - 14, dR - dL, 14);
-        ctx.fillStyle = 'rgba(255,255,255,.55)';
-        ctx.fillRect(dL, yE - 1, dR - dL, 1);
+        if (faceUp) {
+          // 正面朝上：螢幕在上面那一側，朝著光纖的是不發光的背面。
+          ctx.fillStyle = BACK_FILL;
+          ctx.fillRect(dL, yE - 14, dR - dL, 14);
+          ctx.drawImage(cv, srcX, srcY, Math.max(1e-3, srcW), 1, dL, yE - 14, dR - dL, 4);
+          ctx.fillStyle = 'rgba(255,255,255,.28)';
+          ctx.fillRect(dL, yE - 1, dR - dL, 1);
+        } else {
+          ctx.drawImage(cv, srcX, srcY, Math.max(1e-3, srcW), 1, dL, yE - 14, dR - dL, 14);
+          ctx.fillStyle = 'rgba(255,255,255,.55)';
+          ctx.fillRect(dL, yE - 1, dR - dL, 1);
+        }
       }
     }
+    // 這根光纖的正上方是不是面板的背面（收光的圓錐畫成灰色：那個範圍裡沒有光）。
+    function blocked(xpx) { return faceUp && covered && xpx >= pL && xpx <= pR; }
+    var GREY = '176,176,184';
     if (!covered) {
       ctx.setLineDash([5, 4]);
       ctx.strokeStyle = 'rgba(255,255,255,.35)';
@@ -567,9 +737,9 @@
     }
 
     // --- 收光光錐 ---
-    ctx.fillStyle = 'rgba(' + YELLOW + ',.12)';
     for (i = iLo; i <= iHi; i++) {
       x = sx(i);
+      ctx.fillStyle = blocked(x) ? 'rgba(' + GREY + ',.07)' : 'rgba(' + YELLOW + ',.12)';
       ctx.beginPath();
       ctx.moveTo(x - a * s, yA); ctx.lineTo(x + a * s, yA);
       ctx.lineTo(x + fpR, yE); ctx.lineTo(x - fpR, yE);
@@ -579,10 +749,11 @@
     // 每根的收光範圍：一根一條，上下錯開，重疊或有空隙一看就知道
     for (i = iLo; i <= iHi; i++) {
       x = sx(i);
-      ctx.fillStyle = 'rgba(' + YELLOW + ',' + (i === i0 ? 1 : 0.55) + ')';
+      ctx.fillStyle = 'rgba(' + (blocked(x) ? GREY : YELLOW) + ',' + (i === i0 ? 1 : 0.55) + ')';
       ctx.fillRect(x - fpR, yE + 2 + ((i - i0) & 1) * 4, 2 * fpR, 2);
     }
-    ctx.strokeStyle = 'rgba(' + YELLOW + ',.95)';
+    var midBlocked = blocked(xc);
+    ctx.strokeStyle = 'rgba(' + (midBlocked ? GREY : YELLOW) + ',.95)';
     ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(xc - a * s, yA); ctx.lineTo(xc - fpR, yE);
@@ -652,58 +823,44 @@
     }
 
     // --- 標示 ---
+    // 標籤照重要性依序放。位置已經被先放的標籤（或比例尺）佔住時，往下或往上挪到空的地方，字才不會疊在一起。
     ctx.font = '500 13px ' + FONT;
     ctx.textBaseline = 'middle';
-    label(ctx, covered ? '發光面板' : '這一排沒有被面板蓋到', 8, yE - 7, 'left');
-    // 間隙
-    if (g > 0) dimV(ctx, 14, yE, yA);
-    label(ctx, '間隙 ' + fmt(g, 1) + ' mm', 24, Math.max(yE + 22, (yE + yA) / 2), 'left');
-    // 收光範圍
-    var fpText = '收光範圍 ' + fmt(2 * (a + g * tanT), 1) + ' mm';
-    var fpX = xc + Math.max(fpR, a * s) + 10;
-    if (narrow || fpX + ctx.measureText(fpText).width + 10 > w) {
-      label(ctx, fpText, w - 8, Math.max(yE + 22, (yE + yA) / 2), 'right', 'rgb(' + YELLOW + ')');
-    } else {
-      label(ctx, fpText, fpX, yE + 22, 'left', 'rgb(' + YELLOW + ')');
+    var placed = [];
+    function overlaps(r) {
+      for (var q = 0; q < placed.length; q++) {
+        var o = placed[q];
+        if (r.x < o.x + o.w && r.x + r.w > o.x && r.y < o.y + o.h && r.y + r.h > o.y) return true;
+      }
+      return false;
     }
-    // A 板、孔距
-    var yAm = yA + SLAB * s / 2;
-    label(ctx, 'A 板', 8, yAm, 'left');
-    if (i0 < cols - 1) {
-      var xn = sx(i0 + 1);
-      dimH(ctx, xc, xn, yAm);
-      label(ctx, '孔距 ' + fmt(p, 2) + ' mm', (xc + xn) / 2, yAm + (SLAB * s > 44 ? 15 : 0), 'center');
+    function put(text, x, y, align, color, prefer) {
+      var tw = ctx.measureText(text).width;
+      var left = align === 'right' ? x - tw : (align === 'center' ? x - tw / 2 : x);
+      if (left + tw > w - 4) left = w - 4 - tw;
+      if (left < 4) left = 4;
+      var r = { x: left - 4, y: y - 10, w: tw + 8, h: 20 }, y0 = r.y, sgn = prefer === 'up' ? -1 : 1;
+      for (var n = 0; n < 14 && (overlaps(r) || r.y < 1 || r.y + r.h > h - 1); n++) {
+        r.y = y0 + ((n & 1) ? -sgn : sgn) * ((n >> 1) + 1) * 21;
+      }
+      if (overlaps(r) || r.y < 1 || r.y + r.h > h - 1) r.y = Math.max(1, Math.min(h - 21, y0));   // 真的沒位置就放回原處
+      placed.push(r);
+      ctx.fillStyle = 'rgba(12,11,13,.8)';
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+      ctx.fillStyle = color || '#ece8e4';
+      ctx.textAlign = 'left';
+      ctx.fillText(text, left, r.y + 10.5);
+      return r;
     }
-    // 光纖長度
-    label(ctx, '光纖長 ' + fmt(scene.fiberLen, scene.fiberLen < 10 ? 2 : 1) + ' m，中間省略', xc, (yK1 + yK2) / 2, 'center');
-    // B 板
-    label(ctx, 'B 板', 8, yBs + SLAB * s / 2, 'left');
-    label(ctx, '光纖直徑 ' + fmt(d, 2) + ' mm', w - 8, yBs + SLAB * s / 2, 'right');
-    // 出光半角
-    var ang = Math.atan(tanT), ar = Math.min(34, Math.max(18, L * 0.7));
-    ctx.strokeStyle = 'rgba(255,255,255,.8)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(xc + a * s, yB); ctx.lineTo(xc + a * s, yB + ar + 6);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(xc + a * s, yB, ar, Math.PI / 2 - ang, Math.PI / 2);
-    ctx.stroke();
-    if (diff) {
-      if (hd > 0) dimV(ctx, 14, yB, yEnd);
-      label(ctx, '描圖紙離端面 ' + fmt(hd, 1) + ' mm', 24, Math.min(yEnd - 12, Math.max(yB + 12, (yB + yEnd) / 2)), 'left');
-      label(ctx, '出光半角 ' + fmt(ang * 180 / Math.PI, 1) + '°', w - 8, Math.min(yEnd - 12, yB + 14), 'right');
-      label(ctx, '光斑 ' + fmt(2 * (a + hd * tanT), 1) + ' mm', 8, h - 12, 'left');
-    } else {
-      label(ctx, '出光半角 ' + fmt(ang * 180 / Math.PI, 1) + '°', w - 8, yB + 14, 'right');
-      label(ctx, narrow ? '眼睛要在光錐裡才看得到亮點' : '直接看端面：眼睛要在這個光錐裡才看得到亮點', 8, h - 12, 'left');
-    }
-    // 比例尺
+
+    // 比例尺（右下角，先佔位）
     var nice = [0.2, 0.5, 1, 2, 5, 10, 20, 50], bar = nice[0];
     for (i = 0; i < nice.length; i++) if (nice[i] * s <= 110) bar = nice[i];
-    var bx1 = w - 10, bx0 = bx1 - bar * s, byy = h - 8;
+    var barText = bar + ' mm', bx1 = w - 10, bx0 = bx1 - bar * s, byy = h - 8;
+    var barLeft = Math.min(bx0, bx1 - 3 - ctx.measureText(barText).width) - 6;
+    placed.push({ x: barLeft, y: byy - 21, w: w - barLeft, h: 27 });
     ctx.fillStyle = 'rgba(12,11,13,.8)';
-    ctx.fillRect(bx0 - 6, byy - 22, bar * s + 12, 28);
+    ctx.fillRect(barLeft, byy - 21, w - barLeft, 27);
     ctx.strokeStyle = '#ece8e4';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -711,8 +868,67 @@
     ctx.stroke();
     ctx.fillStyle = '#ece8e4';
     ctx.textAlign = 'right';
-    ctx.fillText(bar + ' mm', bx1 - 3, byy - 12);
+    ctx.fillText(barText, bx1 - 3, byy - 11);
     ctx.textAlign = 'left';
+
+    put(!covered ? '這一排沒有被面板蓋到' : (faceUp ? (narrow ? '面板正面朝上，背面擋住光纖' : '發光面板（正面朝上，朝著光纖的是背面）') : '發光面板（發光面朝下）'), 8, yE - 7, 'left');
+    // 間隙
+    if (g > 0) dimV(ctx, 14, yE, yA);
+    put('間隙 ' + fmt(g, 1) + ' mm', 24, Math.max(yE + 22, (yE + yA) / 2), 'left');
+    // 收光範圍
+    var fpText = '收光範圍 ' + fmt(2 * (a + g * tanT), 1) + ' mm' + (midBlocked ? '（被背面擋住）' : '');
+    var fpX = xc + Math.max(fpR, a * s) + 10, fpColor = 'rgb(' + (midBlocked ? GREY : YELLOW) + ')';
+    if (narrow || fpX + ctx.measureText(fpText).width + 10 > w) {
+      put(fpText, w - 8, Math.max(yE + 22, (yE + yA) / 2), 'right', fpColor);
+    } else {
+      put(fpText, fpX, yE + 22, 'left', fpColor);
+    }
+    // A 板、洞距（尺寸線畫在板子中間，數字放在線的下面）
+    var yAm = yA + SLAB * s / 2;
+    put('A 板', 8, yAm, 'left');
+    if (cols > 1) {
+      var xn = sx(i0 < cols - 1 ? i0 + 1 : i0 - 1), yDim = yAm;   // 最右邊那根沒有右鄰居，就量到左邊那根
+      var dimBox = { x: Math.min(xc, xn) - 2, y: yDim - 7, w: Math.abs(xn - xc) + 4, h: 14 };
+      // 尺寸線的位置被前面的標籤佔住時（間隙很小、板子畫得薄），往下挪到空的地方。
+      for (var tries = 0; tries < 12 && overlaps(dimBox); tries++) { yDim += 8; dimBox.y = yDim - 7; }
+      dimH(ctx, xc, xn, yDim);
+      placed.push(dimBox);
+      put('洞距 ' + fmt(p, 2) + ' mm', (xc + xn) / 2, yDim + 18, 'center');
+    }
+    // 光纖長度。接線對調過或有插錯洞時，上、下兩段畫的不是同一根，要講清楚。
+    var crossed = scene.mapMode === 'mirror' || scene.miswire > 0 || scene.dead > 0;
+    var lenText = '光纖長 ' + fmt(scene.fiberLen, scene.fiberLen < 10 ? 2 : 1) + ' m，中間省略';
+    if (crossed) {
+      put(lenText, xc, (yK1 + yK2) / 2 - 10, 'center');
+      put('上、下兩段不一定是同一根', xc, (yK1 + yK2) / 2 + 11, 'center');
+    } else {
+      put(lenText, xc, (yK1 + yK2) / 2, 'center');
+    }
+    // B 板
+    put('B 板', 8, yBs + SLAB * s / 2, 'left');
+    put('光纖直徑 ' + fmt(d, 2) + ' mm', w - 8, yBs + SLAB * s / 2, 'right');
+    // 出光半角：圓錐夠長才畫角度的弧線
+    var ang = Math.atan(tanT), ar = Math.min(34, Math.max(18, L * 0.7));
+    if (L >= 12) {
+      ctx.strokeStyle = 'rgba(255,255,255,.8)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(xc + a * s, yB); ctx.lineTo(xc + a * s, yB + Math.min(L, ar + 6));
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(xc + a * s, yB, Math.min(ar, L), Math.PI / 2 - ang, Math.PI / 2);
+      ctx.stroke();
+    }
+    var angText = '出光半角 ' + fmt(ang * 180 / Math.PI, 1) + '°';
+    if (diff) {
+      if (hd > 0) dimV(ctx, 14, yB, yEnd);
+      put('描圖紙離端面 ' + fmt(hd, 1) + ' mm', 24, Math.min(yEnd - 12, Math.max(yB + 12, (yB + yEnd) / 2)), 'left', null, 'up');
+      put(angText, w - 8, Math.min(yEnd - 12, yB + 14), 'right', null, 'up');
+      put('光斑 ' + fmt(2 * (a + hd * tanT), 1) + ' mm', 8, h - 12, 'left', null, 'up');
+    } else {
+      put(angText, w - 8, yB + 14, 'right', null, 'up');
+      put(narrow ? '眼睛要在圓錐裡才看得到亮點' : '直接看端面：眼睛要在這個圓錐裡才看得到亮點', 8, h - 12, 'left', null, 'up');
+    }
   }
 
   function zigzag(ctx, w, y) {
@@ -720,16 +936,6 @@
     ctx.moveTo(-2, y);
     for (var x = 0, up = true; x <= w + 12; x += 12, up = !up) ctx.lineTo(x, y + (up ? -3 : 3));
     ctx.stroke();
-  }
-
-  function label(ctx, text, x, y, align, color) {
-    var tw = ctx.measureText(text).width;
-    var left = align === 'right' ? x - tw : (align === 'center' ? x - tw / 2 : x);
-    ctx.fillStyle = 'rgba(12,11,13,.8)';
-    ctx.fillRect(left - 4, y - 10, tw + 8, 20);
-    ctx.fillStyle = color || '#ece8e4';
-    ctx.textAlign = 'left';
-    ctx.fillText(text, left, y + 0.5);
   }
 
   // 直的尺寸線（兩端有短橫線）。
@@ -762,6 +968,7 @@
     drawSection: drawSection,
     transform: transform,
     pxKernel: pxKernel,
+    FLIP_TURN: FLIP_TURN,
     last: last
   };
 })(typeof window !== 'undefined' ? window : globalThis);

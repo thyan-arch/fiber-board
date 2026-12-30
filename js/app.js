@@ -4,6 +4,9 @@
  * 狀態是一個純 JSON 物件。控制項改了就標記哪幾段要重算，
  * 下一個畫格（requestAnimationFrame）一次算完、重畫：
  *   排列 → 收光核 → 面板點陣 → 取樣 → 接線 → 輸出顏色 → 眼睛方向 → 讀數 → 三張畫布
+ *
+ * 發光面板有兩面（state.panelFace）：'down' 是翻過去蓋在 A 板上（光纖收得到螢幕的光），
+ * 'up' 是正面朝上（看得到圖，但朝著光纖的是背面，面板範圍裡沒有光）。切換時 A 板有翻面的動畫。
  */
 (function (root) {
   'use strict';
@@ -19,24 +22,42 @@
   // ---------------------------------------------------------------- 設定
 
   var PIX = [0, 8, 12, 16, 24, 32, 48, 64, 96, 128];       // 圖片格數滑桿的每一段
+  // 光纖長度滑桿的每一段（公尺）。滑桿存的是第幾段，鍵盤按一下一定換到下一個長度。
+  var LENS = [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.2, 1.5, 1.8, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 10, 12, 15, 20];
   var PANELS = { phone: [68, 147], tablet: [160, 230], a4: [210, 297] };
+  var PANEL_NAMES = { phone: '手機', tablet: '平板', a4: 'A4 發光板' };
   var RADIOS = {
     orient: ['portrait', 'landscape'],
     layout: ['grid', 'stagger'],
     fit: ['cover', 'contain'],
     mapMode: ['same', 'mirror'],
     boardColor: ['black', 'wood', 'white'],
-    exposure: ['real', 'auto']
+    exposure: ['real', 'auto'],
+    panelFace: ['down', 'up']
+  };
+  // 面板朝哪一面的說明。
+  var FACE_HINTS = {
+    down: '發光的那一面朝下，蓋在 A 板上，光纖收得到螢幕的光。',
+    up: '螢幕朝上，像手機放在桌上，看得到圖。朝著光纖的是面板的背面，B 板不會亮出圖。'
+  };
+  var FLIP_MS = 800;                                       // 翻面動畫多長（毫秒）
+  var BACK = [{ w: 1, h: 1, data: new Float32Array(3) }];  // 面板的背面：不發光（一張全黑的點陣圖）
+  // 兩種接法各會看到什麼。面板是翻面蓋在 A 板上的：光纖從下面看螢幕，看到的圖是正的。
+  var MAP_HINTS = {
+    same: '光纖一根根直直穿過兩塊板子，B 板的圖是正的。',
+    mirror: '因為面板是翻面蓋上去的，這樣接 B 板的圖會左右相反。'
   };
   var ZOOM_MIN = 0.5, ZOOM_MAX = 40;
-  var SAMPLES = 96;
+  var SAMPLES = P.CONST.samples;
 
+  // cols、rows 是實際排的根數；wantCols、wantRows 是使用者想排的根數。
+  // 光纖調粗放不下時只夾實際的根數，調回來就回到原本想要的。
   function defaults() {
     return {
-      orient: 'portrait', cols: 40, rows: 40, lockSquare: false, layout: 'grid',
+      orient: 'portrait', cols: 40, rows: 40, wantCols: 40, wantRows: 40, lockSquare: false, layout: 'grid',
       fiberD: 2, na: 0.5, fiberLen: 0.5, margin: 10,
       img: 'scene8', panelPreset: 'a4', panelW: 210, panelH: 297, panelCx: 105, panelCy: 148.5,
-      fit: 'cover', pixelate: 0, gap: 1, panelNits: 400, xray: true,
+      fit: 'cover', pixelate: 0, gap: 1, panelNits: 400, xray: true, panelFace: 'down',
       mapMode: 'same', diffuser: false, diffDist: 5, eyeDist: 50, ambient: 100,
       boardColor: 'black', exposure: 'real',
       miswire: 0, dead: 0, seed: 20261230,
@@ -44,14 +65,15 @@
     };
   }
 
-  // 情境按鈕會整組重設的參數（圖片、透視、畫面亮度、亂數種子不動）。
-  var PRESET_KEYS = ['orient', 'cols', 'rows', 'lockSquare', 'layout', 'fiberD', 'na', 'fiberLen', 'margin',
-    'panelPreset', 'panelW', 'panelH', 'panelCx', 'panelCy', 'gap', 'panelNits',
+  // 情境按鈕會整組重設的參數：光纖板、面板的大小位置與距離、面板朝哪一面（一律蓋上）、另一端怎麼看、組裝誤差。
+  // 使用者自己挑的顯示方式不動：圖片、圖片怎麼放、圖片格數、要不要畫出光纖、畫面亮度、亂數種子。
+  var PRESET_KEYS = ['orient', 'wantCols', 'wantRows', 'lockSquare', 'layout', 'fiberD', 'na', 'fiberLen', 'margin',
+    'panelPreset', 'panelW', 'panelH', 'panelCx', 'panelCy', 'gap', 'panelNits', 'panelFace',
     'mapMode', 'diffuser', 'diffDist', 'eyeDist', 'ambient', 'boardColor', 'miswire', 'dead'];
   var PRESETS = {
     'default': {},
-    full: { fiberD: 1, layout: 'stagger', cols: 9999, rows: 9999 },
-    sparse: { cols: 12, rows: 17, fiberD: 3 },
+    full: { fiberD: 1, layout: 'stagger', wantCols: 9999, wantRows: 9999 },
+    sparse: { wantCols: 12, wantRows: 17, fiberD: 3 },
     scramble: { miswire: 100 }
   };
 
@@ -63,13 +85,18 @@
     size: null, max: null, fibers: null, kin: null, kout: null,
     raster: null, mips: null, kind: 'pixel',
     levels: null, input: null, src: null, trans: null, output: null, eye: null, stats: null,
-    clampedCols: false, clampedRows: false
+    clampedCols: false, clampedRows: false,
+    lit: true,                          // 螢幕的光現在進不進得了光纖（面板蓋著才有）
+    rev: 0                              // B 板亮度的版本號：輸出顏色、眼睛、描圖紙的核、環境光一變就加一
   };
   var dirty = { layout: true, kin: true, kout: true, raster: true, sample: true, map: true, trans: true, out: true, eye: true, draw: true, ui: true };
   var sources = {};                     // 圖片 id → 來源畫布
-  var uploadName = '';
+  var uploadName = '', uploadSeq = 0;   // uploadSeq：每選一次圖加一，慢的那張晚到時就知道自己過期了
   var compare = false, dragging = false;
+  var hasTouch = false, touchMove = false;   // 觸控裝置；「移動面板」有沒有按下去
   var frame = 0;
+  // 翻面動畫：to 是要翻成哪一面；p 是進度（0–1）；landed：蓋上去時面板落到板子上了沒。
+  var flip = { active: false, t0: 0, to: 'down', p: 0, landed: false };
   var perf = { compute: 0, drawA: 0, drawB: 0, drawS: 0, total: 0, frames: 0 };
   var lastOut = null;
   var el = {};                          // 常用的元素
@@ -95,6 +122,11 @@
     });
     if (s.img === 'upload' || !builtin(s.img)) s.img = 'scene8';     // 上傳的圖片不保存
     if (!PANELS[s.panelPreset]) s.panelPreset = 'custom';
+    // 舊的資料只有 cols、rows：當成使用者想要的根數。
+    if (typeof saved.wantCols !== 'number' && typeof saved.cols === 'number') s.wantCols = s.cols;
+    if (typeof saved.wantRows !== 'number' && typeof saved.rows === 'number') s.wantRows = s.rows;
+    s.wantCols = clamp(Math.round(s.wantCols), 1, 100000);
+    s.wantRows = clamp(Math.round(s.wantRows), 1, 100000);
     s.fiberD = clamp(Math.round(s.fiberD * 4) / 4, 0.25, 3);
     s.na = clamp(s.na, 0.1, 0.65);
     s.fiberLen = clamp(s.fiberLen, 0.1, 20);
@@ -117,7 +149,7 @@
     return null;
   }
 
-  // 圖片來源畫布：內建的第一次用到才畫（風景照要大約 0.7 秒）。
+  // 圖片來源畫布：內建的第一次用到才畫。風景照要算將近一秒，平常由 buildThumbs 在背景分段先算好。
   function getSource(id) {
     if (!sources[id]) {
       var b = builtin(id);
@@ -141,9 +173,48 @@
     frame = root.requestAnimationFrame(tick);
   }
 
+  // 螢幕的光現在進不進得了光纖：面板蓋著才有。翻面蓋上去時，要等面板落到板子上。
+  function isLit() {
+    return state.panelFace === 'down' && (!flip.active || flip.to !== 'down' || flip.landed);
+  }
+
+  function reducedMotion() {
+    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  // 把面板翻成 face 那一面（'up' 正面朝上、'down' 蓋上去）。animate：要不要動畫。
+  // 翻到一半又按一次：從現在的角度往回翻。
+  function setFace(face, animate) {
+    if (RADIOS.panelFace.indexOf(face) < 0 || state.panelFace === face) return;
+    state.panelFace = face;
+    if (!animate || !started || reducedMotion()) {
+      flip.active = false;
+    } else {
+      var t = now(), done = flip.active ? clamp((t - flip.t0) / FLIP_MS, 0, 1) : 1;
+      flip.t0 = t - (1 - done) * FLIP_MS;
+      flip.active = true;
+      flip.to = face;
+      flip.p = 1 - done;
+      flip.landed = false;
+    }
+    mark('sample');
+  }
+
+  // 每個畫格推進翻面動畫。回傳 true 表示還沒翻完，要再排下一個畫格。
+  function stepFlip() {
+    if (!flip.active) return false;
+    if (flip.to !== state.panelFace) { flip.active = false; return false; }   // 狀態被別的地方改掉了（情境按鈕、還原）
+    var p = (now() - flip.t0) / FLIP_MS;
+    if (p >= 1) { flip.active = false; flip.p = 1; dirty.ui = true; return false; }
+    flip.p = p < 0 ? 0 : p;
+    if (flip.to === 'down' && p >= RD.FLIP_TURN) flip.landed = true;          // 面板落到板子上：光進得了光纖
+    return true;
+  }
+
   function tick() {
     frame = 0;
     var t0 = now();
+    var flipping = stepFlip();
     fitCanvas(el.canvasA);
     fitCanvas(el.canvasB);
     fitCanvas(el.canvasSection);
@@ -161,24 +232,26 @@
     dirty.ui = false;
     perf.compute = t1 - t0; perf.drawA = t2 - t1; perf.drawB = t3 - t2; perf.drawS = t4 - t3;
     perf.total = now() - t0; perf.frames++;
+    if (flipping) { dirty.draw = true; schedule(); }
   }
 
-  // 排列：先把根數夾在這個直徑放得下的範圍，再算每根的位置。
+  // 排列：先把想要的根數夾在這個直徑放得下的範圍，再算每根的位置。
   function doLayout() {
     var size = P.boardSize(state.orient);
     var mc = P.maxCounts({ W: size.W, H: size.H, margin: state.margin, d: state.fiberD, layout: state.layout });
     var minC = Math.min(2, mc.maxCols), minR = Math.min(2, mc.maxRows);
-    var c0 = state.cols, r0 = state.rows;
-    state.cols = clamp(Math.round(state.cols), minC, mc.maxCols);
+    state.wantCols = Math.max(1, Math.round(state.wantCols) || 1);
+    state.cols = clamp(state.wantCols, minC, mc.maxCols);
     if (state.lockSquare) {
-      // 孔距保持正方：縱向孔距跟橫向一樣。交錯排列用 √3/2 倍，每個洞到六個鄰居一樣遠。
+      // 洞距橫直一樣：縱向洞距跟橫向一樣。交錯排列用 √3/2 倍，每個洞到六個鄰居一樣遠。
       var px = (size.W - 2 * state.margin) / state.cols;
       var py = state.layout === 'stagger' ? px * Math.sqrt(3) / 2 : px;
-      state.rows = Math.round((size.H - 2 * state.margin) / py);
+      state.wantRows = Math.round((size.H - 2 * state.margin) / py);
     }
-    state.rows = clamp(Math.round(state.rows), minR, mc.maxRows);
-    cache.clampedCols = c0 > mc.maxCols;
-    cache.clampedRows = !state.lockSquare && r0 > mc.maxRows;
+    state.wantRows = Math.max(1, Math.round(state.wantRows) || 1);
+    state.rows = clamp(state.wantRows, minR, mc.maxRows);
+    cache.clampedCols = state.wantCols > mc.maxCols;
+    cache.clampedRows = !state.lockSquare && state.wantRows > mc.maxRows;
     cache.size = size;
     cache.max = mc;
     cache.fibers = P.layoutFibers({ W: size.W, H: size.H, margin: state.margin, cols: state.cols, rows: state.rows, layout: state.layout });
@@ -198,6 +271,7 @@
     }
     if (dirty.kout) {
       cache.kout = P.buildKernel({ a: a, gap: state.diffDist, na: state.na });
+      cache.rev++;
       dirty.kout = false;
     }
     if (dirty.raster) {
@@ -211,12 +285,19 @@
       dirty.raster = false;
     }
     var n = cache.fibers.n;
+    var lit = isLit();
+    if (lit !== cache.lit) { cache.lit = lit; dirty.sample = true; }
     if (dirty.sample) {
-      cache.levels = P.ambientLevels({ ambient: state.ambient, panelNits: state.panelNits, boardColor: state.boardColor });
+      // 洞佔板面的比例：描圖紙後面的板子，有洞的地方不反光。
+      var cell = cache.fibers.pitchX * cache.fibers.pitchY;
+      var holeFill = cell > 0 ? Math.min(1, Math.PI * state.fiberD * state.fiberD / 4 / cell) : 0;
+      cache.levels = P.ambientLevels({ ambient: state.ambient, panelNits: state.panelNits, boardColor: state.boardColor, holeFill: holeFill });
+      cache.rev++;
       if (!cache.input || cache.input.length !== n * 3) cache.input = new Float32Array(n * 3);
+      // 面板蓋著：光纖看到螢幕。正面朝上：面板那塊範圍是不發光的背面（輸入 0），範圍外照樣看到房間的光。
       P.samplePanel({
         fibers: cache.fibers, kernel: cache.kin,
-        panel: { x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH, mips: cache.mips },
+        panel: { x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH, mips: lit ? cache.mips : BACK },
         ambientIn: cache.levels.ambientIn, samples: SAMPLES, out: cache.input
       });
       dirty.out = true;
@@ -235,12 +316,14 @@
     if (dirty.out) {
       if (!cache.output || cache.output.length !== n * 3) cache.output = new Float32Array(n * 3);
       P.outputColors({ input: cache.input, src: cache.src, trans: cache.trans, out: cache.output });
+      cache.rev++;
       dirty.out = false;
     }
     if (dirty.eye) {
       if (!cache.eye || cache.eye.length !== n) cache.eye = new Float32Array(n);
       // 控制項是公分，物理核心用毫米。
       P.eyeFactor({ fibers: cache.fibers, W: cache.size.W, H: cache.size.H, eyeDist: state.eyeDist * 10, theta: cache.kin.theta, out: cache.eye });
+      cache.rev++;
       dirty.eye = false;
     }
     cache.stats = P.stats({
@@ -259,13 +342,17 @@
       input: cache.input, output: cache.output, eye: cache.eye,
       panel: {
         x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH,
-        canvas: cache.raster.canvas, pixelArt: cache.kind === 'pixel' || state.pixelate > 0
+        canvas: cache.raster.canvas, pixelArt: cache.kind === 'pixel' || state.pixelate > 0,
+        face: state.panelFace, flip: flip.active ? { p: flip.p, to: flip.to } : null
       },
+      lit: cache.lit,
       levels: cache.levels, tau: P.CONST.diffuserTau,
       gap: state.gap, fiberLen: state.fiberLen,
       diffuser: state.diffuser, diffDist: state.diffDist,
       exposure: state.exposure, compare: compare, mapMode: state.mapMode,
+      miswire: state.miswire, dead: state.dead,
       boardColor: state.boardColor, xray: state.xray, dragging: dragging,
+      rev: cache.rev,
       stats: cache.stats
     };
   }
@@ -324,9 +411,29 @@
     zoomAt(c, { x: c.width / 2, y: c.height / 2 }, state.view.zoom * f);
   }
 
-  // 看整塊板時，手指在 B 板上直的滑動交還給頁面捲動；放大後才用來移動畫面。
+  // 看整塊板時，手指在板子上直的滑動交還給頁面捲動；放大後才用來移動畫面。
+  // A 板另外有「移動面板」：按下去之後，手指才是拿來拖面板的（不然想捲頁面時會把面板拖走）。
   function syncTouch() {
-    el.canvasB.style.touchAction = state.view.zoom <= 1 ? 'pan-y' : 'none';
+    var whole = state.view.zoom <= 1;
+    el.canvasB.style.touchAction = whole ? 'pan-y' : 'none';
+    el.canvasA.style.touchAction = (whole && !touchMove) ? 'pan-y' : 'none';
+  }
+
+  function setTouchMove(on) {
+    touchMove = !!on;
+    var b = $('panelMove');
+    if (b) b.setAttribute('aria-pressed', touchMove ? 'true' : 'false');
+    syncTouch();
+    mark();
+  }
+
+  // 第一次發現這台裝置可以用手指操作：把「移動面板」按鈕放出來。
+  function enableTouch() {
+    if (hasTouch) return;
+    hasTouch = true;
+    var b = $('panelMove');
+    if (b) b.hidden = false;
+    mark();
   }
 
   function hitPanel(b) {
@@ -342,7 +449,7 @@
   }
 
   function bindCanvas(c, isA) {
-    var pts = {}, mode = null, st = null;
+    var pts = {}, mode = null, st = null, ptype = 'mouse';
 
     function ids() { return Object.keys(pts); }
     // 依目前按著幾根手指決定在做什麼：一根在面板上 = 移動面板；一根在別處 = 平移；兩根 = 縮放。
@@ -352,7 +459,8 @@
       mode = null;
       if (k.length === 1) {
         var p = pts[k[0]], b = toBoard(c, p);
-        if (isA && hitPanel(b)) {
+        // 滑鼠和觸控筆直接拖面板；手指要先按「移動面板」。
+        if (isA && hitPanel(b) && (ptype !== 'touch' || touchMove)) {
           mode = 'panel';
           st = { bx: b.x, by: b.y, cx: state.panelCx, cy: state.panelCy };
           dragging = true;
@@ -372,9 +480,12 @@
     c.addEventListener('pointerdown', function (e) {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       try { c.setPointerCapture(e.pointerId); } catch (err) { /* 有些環境不支援 */ }
+      ptype = e.pointerType || 'mouse';
+      if (ptype === 'touch') enableTouch();
       pts[e.pointerId] = canvasPos(c, e);
       begin();
-      if (mode !== 'pan' || state.view.zoom > 1 || isA) e.preventDefault();
+      // 手指在看整塊板的畫面上滑動要留給頁面捲動，不攔；其他情況和原本一樣攔下來（免得拖曳時選到文字）。
+      if (mode !== 'pan' || state.view.zoom > 1 || (isA && ptype !== 'touch')) e.preventDefault();
     });
     c.addEventListener('pointermove', function (e) {
       if (!pts[e.pointerId]) return;
@@ -432,13 +543,19 @@
     if (r) r.checked = true;
   }
 
-  // 光纖長度的滑桿是對數刻度；換回公尺後取整齊的數字。
+  // 光纖長度的滑桿存的是 LENS 的第幾段。
   function lenFromSlider(v) {
-    var m = Math.pow(10, +v);
-    if (m < 1) m = Math.round(m * 20) / 20;
-    else if (m < 10) m = Math.round(m * 10) / 10;
-    else m = Math.round(m * 2) / 2;
-    return clamp(m, 0.1, 20);
+    return LENS[clamp(Math.round(+v) || 0, 0, LENS.length - 1)];
+  }
+
+  // 最接近這個長度的那一段（用比例比，0.1 和 0.15 的差距跟 10 和 15 一樣大）。
+  function lenIndex(m) {
+    var best = 0, bd = Infinity;
+    for (var i = 0; i < LENS.length; i++) {
+      var d = Math.abs(Math.log(LENS[i] / m));
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
   }
 
   // 把狀態寫回所有控制項。skip：正在被使用者操作的那個元素（不要蓋掉他正在打的字）。
@@ -455,7 +572,7 @@
     $('lockSquare').checked = state.lockSquare;
     set('fiberD', state.fiberD);
     set('na', state.na);
-    set('fiberLen', Math.log(state.fiberLen) / Math.LN10);
+    set('fiberLen', lenIndex(state.fiberLen));
     set('margin', state.margin);
     set('panelPreset', state.panelPreset);
     set('panelW', Math.round(state.panelW * 10) / 10);
@@ -490,10 +607,11 @@
     syncControls(activeEl);
 
     // 滑桿旁邊的數字
+    var lenText = num(state.fiberLen, state.fiberLen < 10 ? 2 : 1);
     text('out-fiberD', num(state.fiberD, 2));
     text('out-na', num(state.na, 2));
     text('out-naAngle', num(st.thetaDeg, 1));
-    text('out-fiberLen', num(state.fiberLen, state.fiberLen < 10 ? 2 : 1));
+    text('out-fiberLen', lenText);
     text('out-margin', String(state.margin));
     text('out-pixelate', state.pixelate ? state.pixelate + ' 格' : '原圖');
     text('out-gap', num(state.gap, 1));
@@ -503,15 +621,43 @@
     text('out-ambient', String(state.ambient));
     text('out-miswire', String(state.miswire));
     text('out-dead', String(state.dead));
+    // 滑桿的值不是直接的數字時，另外告訴輔助工具實際的意思。
+    attr('fiberLen', 'aria-valuetext', lenText + ' 公尺');
+    attr('pixelate', 'aria-valuetext', state.pixelate ? state.pixelate + ' 格' : '原圖');
 
     // 最多幾根
-    maxHint('hint-cols', 'max-cols', mc.maxCols, mc.capped, cache.clampedCols);
-    maxHint('hint-rows', 'max-rows', mc.maxRows, mc.capped, cache.clampedRows);
+    maxHint('hint-cols', 'max-cols', mc.maxCols, mc.capped, cache.clampedCols, state.wantCols);
+    maxHint('hint-rows', 'max-rows', mc.maxRows, mc.capped, cache.clampedRows, state.wantRows);
     $('rows').disabled = $('rowsNum').disabled = state.lockSquare;
     $('row-rows').classList.toggle('is-off', state.lockSquare);
     text('hint-lockSquare', state.lockSquare
-      ? (state.layout === 'stagger' ? '縱向根數跟著橫向算。交錯排列時，每個洞到旁邊六個洞一樣遠。' : '縱向根數跟著橫向算，橫的、直的孔距一樣。')
-      : '勾選後，縱向根數會跟著橫向算');
+      ? (state.layout === 'stagger' ? '縱向根數跟著橫向算。交錯排列時，每個洞到旁邊六個洞一樣遠。' : '縱向根數跟著橫向算，橫的、直的洞距一樣。')
+      : '洞距是相鄰兩個洞中心的距離。勾選後，縱向根數會跟著橫向算。');
+
+    // 面板大小的選項：照現在實際擺的方向寫
+    var opts = $('panelPreset').options;
+    for (var q = 0; q < opts.length; q++) {
+      var pv = opts[q].value, pd = PANELS[pv];
+      if (!pd) continue;
+      var land = pv === state.panelPreset ? state.panelW > state.panelH : state.orient === 'landscape';
+      var label = PANEL_NAMES[pv] + ' ' + (land ? pd[1] + ' × ' + pd[0] + ' mm（橫放）' : pd[0] + ' × ' + pd[1] + ' mm');
+      if (opts[q].textContent !== label) opts[q].textContent = label;
+    }
+
+    // 接法的說明
+    text('hint-mapMode', MAP_HINTS[state.mapMode] || '');
+
+    // 面板朝哪一面
+    var up = state.panelFace === 'up';
+    text('hint-panelFace', FACE_HINTS[state.panelFace] || '');
+    text('panelFlip', up ? '翻面蓋上去' : '翻回正面');
+    text('head-a', up ? '發光面板正面朝上' : '發光面板翻面蓋著');
+    attr('canvasA', 'aria-label', up
+      ? 'A 板：發光面板正面朝上放在光纖板上，看得到圖，光纖被面板的背面擋住'
+      : 'A 板：發光面板翻面蓋在光纖板上，畫的是光纖看到的螢幕');
+    text('cut-desc', up
+      ? '照實際比例畫出相鄰幾根光纖。面板現在正面朝上，朝著光纖的是不發光的背面，收光範圍裡沒有螢幕的光。下面是另一端射出的光。'
+      : '照實際比例畫出相鄰幾根光纖。上面是翻面蓋著的面板和每根光纖的收光範圍，下面是另一端射出的光。');
 
     // 描圖紙與眼睛距離互斥
     $('diffDist').disabled = !state.diffuser;
@@ -530,29 +676,91 @@
       $('preset-' + name).setAttribute('aria-pressed', matchesPreset(name) ? 'true' : 'false');
     });
 
+    // A 板標題下面那一行
+    var noteA;
+    if (touchMove) noteA = '用手指拖面板。拖完再按一次「移動面板」，才能捲頁面。';
+    else if (up) noteA = hasTouch ? '從上面看：螢幕朝上，看得到圖。光纖被面板的背面擋住。'
+      : '從上面看：螢幕朝上，看得到圖。光纖被面板的背面擋住，收不到螢幕的光。';
+    else noteA = hasTouch ? '光纖看到的螢幕。手指要拖面板，先按「移動面板」。'
+      : '這裡畫的是光纖看到的螢幕。拖曳面板可以移動它。';
+    text('note-a', noteA);
+
+    drawLink();
     updateReadouts();
   }
 
-  function maxHint(hintId, spanId, n, capped, clamped) {
+  function attr(id, name, v) {
+    var e = $(id);
+    if (e && e.getAttribute(name) !== v) e.setAttribute(name, v);
+  }
+
+  // 「最多排幾根」的提示。想排的比放得下的多時，寫出想排幾根並變成警示色，調回來之前都留著。
+  function maxHint(hintId, spanId, n, capped, clamped, want) {
     var hint = $(hintId);
     if (hint.firstChild && hint.firstChild.nodeType === 3) {
-      var lead = capped ? '總數上限 12 萬根，最多排 ' : '這個直徑最多排 ';
+      var lead = (clamped ? '想排 ' + want + ' 根，' : '') + (capped ? '總數上限 12 萬根，最多排 ' : '這個直徑最多排 ');
       if (hint.firstChild.nodeValue !== lead) hint.firstChild.nodeValue = lead;
     }
     text(spanId, String(n));
     hint.classList.toggle('warn', !!clamped);
   }
 
+  // 兩塊板子中間的示意線：線的上下範圍對齊畫面上板子的上下緣（橫放的板子比較矮，線也跟著收窄）。
+  // 插錯洞時讓幾條線交叉，比例越高交叉越多。只是示意，不是真的接線表。
+  var LINK_COLORS = ['#e9a13b', '#f0c75e', '#8fc1dc', '#5b9bd0', '#d9604c', '#e8e2cf', '#6fae6b', '#3f7fb8', '#f2d98a', '#4f8f58', '#c9793a'];
+  var linkKey = '';
+  function drawLink() {
+    var svg = $('linkSvg');
+    if (!svg) return;
+    var sr = svg.getBoundingClientRect();
+    if (sr.height < 20) return;                         // 手機上這塊不顯示
+    var cr = el.canvasB.getBoundingClientRect(), sz = cache.size;
+    var t = RD.transform(cr.width, cr.height, sz.W, sz.H, { cx: sz.W / 2, cy: sz.H / 2, zoom: 1 });
+    var top = clamp((cr.top + t.oy - sr.top) / sr.height * 300, 8, 135);
+    var bot = clamp((cr.top + t.oy + sz.H * t.scale - sr.top) / sr.height * 300, 165, 292);
+    var n = LINK_COLORS.length, m = state.miswire > 0 ? clamp(Math.round(state.miswire / 100 * n), 2, n) : 0;
+    var key = m + '|' + state.seed + '|' + Math.round(top) + '|' + Math.round(bot);
+    if (key === linkKey) return;
+    linkKey = key;
+    var to = [], i;
+    for (i = 0; i < n; i++) to.push(i);
+    if (m > 0) {
+      // 挑 m 條，把它們的終點輪流換位。
+      var rng = P.mulberry32(state.seed), idx = to.slice(), pick = [], j, tmp;
+      for (i = 0; i < m; i++) { j = i + Math.floor(rng() * (n - i)); tmp = idx[i]; idx[i] = idx[j]; idx[j] = tmp; pick.push(idx[i]); }
+      pick.sort(function (a, b) { return a - b; });
+      var shift = Math.max(1, Math.floor(m / 2));
+      for (i = 0; i < m; i++) to[pick[i]] = pick[(i + shift) % m];
+    }
+    var d = '', mid = (top + bot) / 2, step = (bot - top) / (n - 1), squeeze = Math.min(5.6, step * 0.45);
+    for (i = 0; i < n; i++) {
+      var y0 = (top + i * step).toFixed(1), y1 = (top + to[i] * step).toFixed(1), ym = (mid + (i - (n - 1) / 2) * squeeze).toFixed(1);
+      d += '<path d="M0 ' + y0 + 'C34 ' + y0 + ' 26 ' + ym + ' 50 ' + ym + 'S66 ' + y1 + ' 100 ' + y1 + '" stroke="' + LINK_COLORS[i] + '"/>';
+    }
+    svg.innerHTML = d;
+  }
+
   // ---------------------------------------------------------------- 讀數與白話判讀
+
+  // 窄螢幕上判讀排在控制項上面。判讀的字數變了、行數跟著變時，下面的控制項會被推上推下。
+  // 多數瀏覽器會自己把頁面捲回原位（scroll anchoring）；不會的（Safari）由這裡補，免得滑桿在手指下面跑掉。
+  var anchors = !!(root.CSS && CSS.supports && CSS.supports('overflow-anchor', 'auto'));
+  function keepScroll(box, before) {
+    if (anchors || !box || !root.matchMedia || !root.matchMedia('(max-width: 1059px)').matches) return;
+    var dh = box.offsetHeight - before;
+    if (dh && box.getBoundingClientRect().bottom - dh <= $('stage').getBoundingClientRect().bottom) root.scrollBy(0, dh);
+  }
 
   function updateReadouts() {
     var st = cache.stats;
     var e = lastOut ? lastOut.exposure : 1;
+    var verdictBox = $('verdict'), verdictH = verdictBox ? verdictBox.offsetHeight : 0;
+    var eText = e >= 10 ? num(e, 0) : num(e, 1);
 
     text('ro-direct', nits(st.directNits));
     text('ro-direct-pct', pct(st.directRel));
-    text('ro-diffuser', nits(st.diffuserNits));
-    text('ro-diffuser-pct', pct(st.diffuserRel));
+    text('ro-diffuser', nits(st.spotPeakNits));
+    text('ro-diffuser-avg', nits(st.diffuserNits));
     text('ro-sampling', num(st.coverX, 2));
     text('ro-sampling-y', num(st.coverY, 2));
     text('ro-total-length', st.totalLengthM >= 100 ? int(st.totalLengthM) : num(st.totalLengthM, 1));
@@ -563,61 +771,175 @@
     text('ro-cone', num(st.thetaDeg, 1));
     text('ro-trans', Math.round(st.trans[0] * 100) + ' / ' + Math.round(st.trans[1] * 100) + ' / ' + Math.round(st.trans[2] * 100));
     text('ro-spot', num(st.spotD, 2));
-    text('ro-eye-radius', int(st.eyeFullRadiusMm));
+    text('ro-eye-radius', int(st.eyeDimStartMm));
+    text('ro-eye-dark', int(st.eyeDarkMm));
+    text('ro-direct-avg', nits(st.directAvgNits));
     text('ro-board-nits', nits(st.boardNits));
     text('ro-paper-nits', nits(st.diffuserAmbientNits));
-    text('ro-exposure', e >= 10 ? num(e, 0) : num(e, 1));
+    text('ro-exposure', eText);
 
-    // 取樣：每根光纖看到的範圍和孔距比
-    var cx = st.coverX, cy = st.coverY, fp = num(st.footprintD, 1), s1;
-    if (Math.max(cx, cy) > 1.6) {
-      s1 = '相鄰光纖看到的範圍重疊（每根看到直徑 ' + fp + ' mm，是孔距的 ' + num(Math.max(cx, cy), 1) + ' 倍），畫面會變糊。';
-    } else if (cx < 0.8 && cy < 0.8) {
-      s1 = '每根光纖只看到面板上一小塊（直徑 ' + fp + ' mm），洞和洞之間的畫面沒有光纖看到，細的圖案會漏掉或變成亂點。';
+    // B 板標題下面那一行：畫面有沒有調亮、現在大概多亮。
+    var noteB, faceUp = state.panelFace === 'up';
+    if (compare) {
+      noteB = state.mapMode === 'mirror' ? '面板上的原圖，照這個接法左右相反。' : '面板上的原圖。放開就回到模擬的畫面。';
+    } else if (faceUp) {
+      noteB = '面板正面朝上，螢幕的光進不了光纖，這裡不會亮出圖。';
+      if (e > 1.05) noteB += '畫面已調亮 ' + eText + ' 倍，看到的是房間的光。';
+    } else if (e > 1.05) {
+      noteB = '畫面已調亮 ' + eText + ' 倍，實際暗很多。';
+      if (lastOut && lastOut.ambientShare > 0.5) noteB += '現在畫面大多是房間的光，把環境亮度調低才看得出光纖的光。';
+    } else if (state.diffuser) {
+      noteB = '照實際比例。描圖紙上最亮約 ' + nits(st.spotPeakNits) + ' nits（圖片全白處）。';
     } else {
-      s1 = '每根光纖看到的範圍剛好接起來（直徑 ' + fp + ' mm）。';
-      if (cy < 0.8) s1 += '縱向的洞之間還有空隙。';
-      else if (cx < 0.8) s1 += '橫向的洞之間還有空隙。';
+      noteB = '照實際比例。每個亮點約 ' + nits(st.directNits) + ' nits（圖片全白處）。';
+    }
+    text('note-b', noteB);
+
+    // 面板正面朝上：先講清楚現在 B 板為什麼不亮，下面三行是蓋上去之後的情況。
+    var faceRow = $('row-face');
+    if (faceRow && faceRow.hidden !== !faceUp) faceRow.hidden = !faceUp;
+    if (faceUp) {
+      var open = 0, fb = cache.fibers, hx = state.panelW / 2, hy = state.panelH / 2;
+      for (var q = 0; q < fb.n; q++) {
+        if (Math.abs(fb.x[q] - state.panelCx) > hx || Math.abs(fb.y[q] - state.panelCy) > hy) open++;
+      }
+      var sf = '螢幕朝上，你看得到圖。可是朝著光纖的是面板的背面，螢幕的光進不了光纖，B 板不會亮出圖。';
+      if (open > 0) {
+        sf += '有 ' + int(open) + ' 根光纖沒被面板蓋到，' +
+          (state.ambient > 0 ? '它們只透出一點房間的光。' : '房間是暗的，它們也不亮。');
+      }
+      sf += '按「翻面蓋上去」，B 板才會亮。下面三行和讀數，講的都是蓋上去之後的情況。';
+      text('msg-face', sf);
+    }
+
+    // 圖片的格子：一格的邊長（mm）。一格不到 1 mm（照片、文字）就當成沒有看得見的格子。
+    var blocks = cache.raster.blocksAcross || 1;
+    var cell = state.panelW / blocks;
+    var hasCells = cell >= 1, cellText = num(cell, 1);
+
+    // 模糊直徑：面板上的一個點，在 B 板攤成多大的一團（physics.blurDiameter）。
+    // 拿它和圖片一格的邊長比（R）。門檻用棋盤格驗過（test/physics.test.js 12d）：
+    //   R ≤ 0.5 看不出糊；0.5–1 只有格子的邊緣糊；1–1.5 相鄰的格子混在一起；> 1.5 格子分不出來。
+    // blurIn 只算面板這一側（每根光纖看多大那一句用），blurD 在蓋描圖紙時多算紙上攤開的那一段。
+    var blurIn = st.blurDirectD, blurD = state.diffuser ? st.blurDiffuserD : st.blurDirectD;
+    var rIn = hasCells ? blurIn / cell : 0, R = hasCells ? blurD / cell : 0;
+
+    // 取樣：每根光纖看到的範圍和洞距比。橫、縱分開判斷。
+    // 範圍重疊時會不會糊，要再和圖片細節的大小比：重疊但遠小於一格時，格子還是清楚的。
+    var cx = st.coverX, cy = st.coverY, fp = num(st.footprintD, 1), s1;
+    function kind(c) { return c < 0.8 ? 0 : (c > 1.6 ? 2 : 1); }
+    var kx = kind(cx), ky = kind(cy);
+    // 這個範圍對圖片來說算不算大。fine：範圍小、沒有另外要提醒的事時接的那一句。
+    function sizeNote(fine) {
+      if (rIn > 1) return '這個範圍比圖片一格（' + cellText + ' mm）還大，畫面會糊。';
+      if (rIn > 0.5) return '這個範圍超過圖片半格（一格 ' + cellText + ' mm），格子的邊緣會糊。';
+      return fine;
+    }
+    var thin = '只有比這個範圍細的線條會糊掉' + (hasCells ? '；圖片一格有 ' + cellText + ' mm，不會因此變糊。' : '。');
+    if (kx === 0 && ky === 0) {
+      s1 = '每根光纖只看到面板上一小塊（直徑 ' + fp + ' mm）。洞和洞之間的畫面沒有光纖看到，細的圖案會漏掉或變成亂點。';
+    } else if (kx === 1 && ky === 1) {
+      s1 = '每根光纖看到的範圍（直徑 ' + fp + ' mm）剛好和旁邊的接起來，不太會漏看' + (rIn > 0.5 ? '。' + sizeNote('') : '，也不太會糊。');
+    } else if (kx === 2 && ky === 2) {
+      s1 = '相鄰光纖看到的範圍重疊（每根看到直徑 ' + fp + ' mm，是洞距的 ' + num(Math.min(cx, cy), 1) + ' 倍以上），不會漏看。' + sizeNote(thin);
+    } else {
+      var words = ['的洞之間還有空隙，細節會漏掉', '剛好接起來', '重疊'];
+      s1 = '每根光纖看到直徑 ' + fp + ' mm 的範圍。橫向' + words[kx] + '；縱向' + words[ky] + '。';
+      if (kx === 2 || ky === 2) s1 += sizeNote('重疊的方向，' + thin);
+      else if (rIn > 0.5) s1 += sizeNote('');
     }
     text('msg-sampling', s1);
 
-    // 圖片格子：一格分到幾根光纖
-    var blocks = cache.raster.blocksAcross || 1;
-    var cell = state.panelW / blocks;                       // 一格的邊長（mm）
+    // 圖片格子：一格分到幾根光纖。圖片沒有看得見的格子時，改列 B 板有幾個點。
     var per = Math.min(cell / st.pitchX, cell / st.pitchY); // 一格的邊長排得下幾根（取比較稀的方向）
-    text('ro-blocks', per >= 10 ? num(per, 0) : (per >= 1 ? num(per, 1) : num(per, 2)));
-    var s2;
-    if (per >= 2) {
-      s2 = '圖片一格邊長 ' + num(cell, 1) + ' mm，至少排得下兩根光纖，格子看得清楚。';
-    } else if (per >= 1) {
-      s2 = '大約一格一根（一格邊長 ' + num(cell, 1) + ' mm），看得出來，邊緣會亂。';
-    } else if (cell >= 1) {
-      s2 = '光纖比圖片的格子還稀（一格邊長 ' + num(cell, 1) + ' mm，孔距 ' + num(Math.max(st.pitchX, st.pitchY), 1) + ' mm），細節會消失。';
+    var pitchNum = Math.max(st.pitchX, st.pitchY), pitchMax = num(pitchNum, 1);
+    if (hasCells) {
+      text('lab-blocks', '圖片一格排幾根');
+      text('ro-blocks', per >= 10 ? num(per, 0) : (per >= 1 ? num(per, 1) : num(per, 2)));
+      text('unit-blocks', '根');
+      text('sub-blocks', '沿著一格的邊算，一格 ' + cellText + ' mm');
     } else {
-      s2 = '圖片的細節比孔距（' + num(Math.max(st.pitchX, st.pitchY), 1) + ' mm）小很多。B 板只有 ' + st.cols + ' × ' + st.rows + ' 個點，看得出大塊的明暗和顏色，細節會消失。';
+      text('lab-blocks', 'B 板的點數');
+      text('ro-blocks', st.cols + ' × ' + st.rows);
+      text('unit-blocks', '點');
+      text('sub-blocks', '這張圖沒有看得見的格子');
     }
+    // 糊是哪裡來的：面板離端面的距離、描圖紙離端面的距離，還是光纖本身的粗細。挑佔最多的講，另一個也不小就一起講。
+    var gTerm = blurIn * blurIn - st.coreD * st.coreD, hTerm = blurD * blurD - blurIn * blurIn, cTerm = st.coreD * st.coreD;
+    var why;
+    if (hTerm >= gTerm && hTerm >= cTerm) {
+      why = '描圖紙離端面 ' + num(state.diffDist, 1) + ' mm' + (gTerm > 0.5 * hTerm ? '、面板離端面 ' + num(state.gap, 1) + ' mm' : '');
+    } else if (gTerm >= cTerm) {
+      why = '面板離端面 ' + num(state.gap, 1) + ' mm' + (hTerm > 0.5 * gTerm ? '、描圖紙離端面 ' + num(state.diffDist, 1) + ' mm' : '');
+    } else {
+      why = '光纖的纖芯有 ' + num(st.coreD, 1) + ' mm 粗';
+    }
+    var blob = '面板上的一個點，在 B 板會攤成直徑約 ' + num(blurD, 1) + ' mm 的一團（' + why + '）';
+    var s2;
+    if (hasCells && R > 1.5) {
+      s2 = blob + '，比圖片一格（' + cellText + ' mm）大很多。格子糊在一起，只看得出大塊的顏色。';
+    } else if (hasCells && R > 1) {
+      s2 = blob + '，比圖片一格（' + cellText + ' mm）還大。相鄰格子的顏色混在一起，圖案只能勉強認出來。';
+    } else if (per >= 2) {
+      s2 = '圖片一格邊長 ' + cellText + ' mm，排得下 ' + num(per, 1) + ' 根光纖，' +
+        (R > 0.5 ? '認得出圖案，格子的邊緣會糊：' + blob + '。' : '格子看得清楚。');
+    } else if (per >= 1) {
+      s2 = '圖片一格大約分到一根光纖（一格邊長 ' + cellText + ' mm）。認得出圖案，格子的邊緣會參差不齊' +
+        (R > 0.5 ? '，也會糊：' + blob + '。' : '。');
+    } else if (hasCells) {
+      s2 = '光纖比圖片的格子還稀（一格邊長 ' + cellText + ' mm，洞距 ' + pitchMax + ' mm），細節會消失。';
+    } else if (blurD > pitchNum) {
+      s2 = 'B 板有 ' + st.cols + ' × ' + st.rows + ' 個點。' + blob + '，比洞距（' + pitchMax + ' mm）還大：比 ' + num(blurD, 1) +
+        ' mm 細的細節會糊掉、看不出來，比它粗的線條和筆畫還看得出來。';
+    } else {
+      s2 = 'B 板有 ' + st.cols + ' × ' + st.rows + ' 個點。比洞距（' + pitchMax + ' mm）細的細節會消失或變成斷斷續續的點，比它粗的線條和筆畫還看得出來。';
+    }
+    // 插錯洞、沒亮：比例高的時候，前面那句「看得清楚」就不成立了。
+    var mis = state.miswire, dead = state.dead;
+    if (mis >= 60) {
+      s2 = '有 ' + mis + '% 的光纖插錯洞，B 板的圖被打散成亂掉的色點，認不出原來的圖。';
+    } else if (mis >= 15) {
+      s2 = '有 ' + mis + '% 的光纖插錯洞，圖上到處是跑錯位置的色點，只看得出大概的樣子。';
+    } else if (mis > 0) {
+      s2 += '有 ' + mis + '% 的光纖插錯洞，圖上會有零星的雜點。';
+    }
+    if (dead > 0) s2 += '有 ' + dead + '% 的光纖不亮，圖上會有黑點。';
     text('msg-blocks', s2);
 
-    // 亮度
-    var s3 = '直接看端面約是面板的 ' + pct(st.directRel) + '%（約 ' + nits(st.directNits) + ' nits）。';
-    var paper = '描圖紙上約是面板的 ' + pct(st.diffuserRel) + '%（約 ' + nits(st.diffuserNits) + ' nits）';
-    var amb = st.diffuserAmbientNits, ratio = amb > 0 ? st.diffuserNits / amb : Infinity;
-    var tail;
-    if (!(amb > 0.05)) tail = '。房間是暗的，看得清楚。';
-    else if (ratio < 1) tail = '，比房間照在紙上的 ' + nits(amb) + ' nits 還暗，要關燈才看得到。';
-    else if (ratio < 3) tail = '，只比房間照在紙上的 ' + nits(amb) + ' nits 亮一點，對比很低。';
-    else tail = '，是房間照在紙上（' + nits(amb) + ' nits）的 ' + num(ratio, ratio >= 10 ? 0 : 1) + ' 倍。';
+    // 亮度。直接看比的是每個亮點；描圖紙比的是紙上最亮的地方，和紙反射房間燈光的亮度。
+    var s3, peak = st.spotPeakNits, amb = st.diffuserAmbientNits;
     if (state.diffuser) {
-      s3 += paper + tail;
-    } else {
-      s3 += '蓋描圖紙會降到約 ' + nits(st.diffuserNits) + ' nits' + (amb > 0.05 && ratio < 1 ? '，比房間照在紙上的 ' + nits(amb) + ' nits 還暗。' : '。');
-      // 眼睛太近：離板子中心太遠的光纖，視線已經在出光光錐外面。
-      var sz = cache.size, corner = Math.hypot(sz.W / 2 - state.margin, sz.H / 2 - state.margin);
-      if (st.eyeFullRadiusMm < corner) {
-        s3 += '眼睛離 ' + state.eyeDist + ' cm 時，離板子中心超過 ' + int(st.eyeFullRadiusMm) + ' mm 的光纖看起來是暗的。';
+      var ratio = amb > 0 ? peak / amb : Infinity;
+      s3 = '描圖紙上最亮約 ' + nits(peak) + ' nits（圖片全白處）';
+      if (!(amb > 0.05)) {
+        // 這一句只講亮度；清不清楚看上面那一句（描圖紙離得遠會糊）。
+        s3 += peak >= 1 ? '。房間是暗的，亮度夠看。' : '。房間是暗的，看得到，但很暗，眼睛要先適應黑暗。';
+      } else {
+        var room = '紙反射的房間光（' + nits(amb) + ' nits）';
+        if (ratio < 0.2) s3 += '，比' + room + '暗很多，開著燈幾乎看不出來，要關燈看。';
+        else if (ratio < 1) s3 += '，比' + room + '還暗，開著燈只看得到淡淡的圖，關燈才清楚。';
+        else if (ratio < 3) s3 += '，只比' + room + '高一點，對比很低，關燈比較清楚。';
+        else s3 += '，是' + room + '的 ' + num(ratio, ratio >= 10 ? 0 : 1) + ' 倍，開著燈也看得到。';
+        // 描圖紙是誤差最大的一項：照理想霧面算，實物正面看會亮一些，接近邊界時結論可能反過來。
+        if (ratio < 3) s3 += '這是照理想霧面算的，實際的紙正面看會亮一些，先拿一張試。';
       }
+    } else {
+      s3 = '直接看端面：圖片全白的地方，每個亮點約 ' + nits(st.directNits) + ' nits，是面板的 ' + pct(st.directRel) + '%。';
+      // 眼睛太近：離板子中心太遠的光纖，視線已經在出光圓錐外面。
+      var sz = cache.size, corner = Math.hypot(sz.W / 2 - state.margin, sz.H / 2 - state.margin);
+      if (st.eyeDimStartMm < corner) {
+        s3 += '眼睛離 ' + state.eyeDist + ' cm 時，離板子中心 ' + int(st.eyeDimStartMm) + ' mm 以外的亮點開始變暗' +
+          (st.eyeDarkMm < corner ? '，' + int(st.eyeDarkMm) + ' mm 以外看不到。' : '。');
+      }
+      // 房間很亮、板子顏色又淺時，板面自己就很亮，亮點和板面的差距會變小。
+      if (st.boardNits > 0.1 * st.directNits) {
+        s3 += '板面被房間的光照到約 ' + nits(st.boardNits) + ' nits，亮點和板面的差距變小，' +
+          (state.boardColor === 'black' ? '關燈會比較清楚。' : '換黑色的板子或關燈會比較清楚。');
+      }
+      s3 += '蓋上描圖紙的話，紙上最亮只剩約 ' + nits(peak) + ' nits。';
     }
     text('msg-brightness', s3);
+    keepScroll(verdictBox, verdictH);
   }
 
   // ---------------------------------------------------------------- 情境
@@ -631,12 +953,12 @@
 
   function applyPreset(name) {
     var ps = presetState(name);
-    if (ps.cols > 1000 || ps.rows > 1000) {
+    if (ps.wantCols > 1000 || ps.wantRows > 1000) {
       // 排滿：直接算這個直徑放得下幾根。
       var sz = P.boardSize(ps.orient);
       var mc = P.maxCounts({ W: sz.W, H: sz.H, margin: ps.margin, d: ps.fiberD, layout: ps.layout });
-      ps.cols = mc.maxCols;
-      ps.rows = mc.maxRows;
+      ps.wantCols = mc.maxCols;
+      ps.wantRows = mc.maxRows;
     }
     PRESET_KEYS.forEach(function (k) { state[k] = ps[k]; });
     resetView();
@@ -648,8 +970,8 @@
     var ps = presetState(name), mc = cache.max;
     for (var i = 0; i < PRESET_KEYS.length; i++) {
       var k = PRESET_KEYS[i], want = ps[k];
-      if (k === 'cols' && want > 1000) want = mc.maxCols;
-      if (k === 'rows' && want > 1000) want = mc.maxRows;
+      if (k === 'wantCols' && want > 1000) want = mc.maxCols;
+      if (k === 'wantRows' && want > 1000) want = mc.maxRows;
       if (typeof want === 'number' ? Math.abs(state[k] - want) > 1e-6 : state[k] !== want) return false;
     }
     return true;
@@ -664,16 +986,28 @@
   function buildThumbs() {
     el.imgSel.textContent = '';
     IM.builtins.forEach(function (b) { addThumb(b.id, b.name); });
-    // 縮圖分批畫，風景照最花時間，排最後。
-    var order = IM.builtins.map(function (b) { return b.id; }).sort(function (x, y) {
-      return (x === 'landscape') - (y === 'landscape') || (y === state.img) - (x === state.img);
-    });
+    // 縮圖分批畫：很快就畫好的先畫，一次一張。
+    var quick = IM.builtins.filter(function (b) { return !b.slow || b.id === state.img; }).map(function (b) { return b.id; });
+    quick.sort(function (x, y) { return (y === state.img) - (x === state.img); });
     var i = 0;
     (function next() {
-      if (i >= order.length) return;
-      paintThumb(order[i++]);
+      if (i >= quick.length) { slowThumbs(); return; }
+      paintThumb(quick[i++]);
       root.setTimeout(next, 40);
     })();
+  }
+
+  // 要算很久的圖（風景照）：等第一個畫面出來、頁面閒下來再開始，而且切成小段算，中間照常可以操作。
+  function slowThumbs() {
+    var slow = IM.builtins.filter(function (b) { return b.slow && !b.ready(); });
+    if (!slow.length) return;
+    function go() {
+      slow.forEach(function (b) {
+        b.prepare().then(function () { paintThumb(b.id); });
+      });
+    }
+    if (root.requestIdleCallback) root.requestIdleCallback(go, { timeout: 1500 });
+    else root.setTimeout(go, 300);
   }
 
   function addThumb(id, name) {
@@ -688,7 +1022,7 @@
       var sp = doc.createElement('span');
       btn.appendChild(cv);
       btn.appendChild(sp);
-      btn.addEventListener('click', function () { selectImage(id); });
+      btn.addEventListener('click', function () { pickImage(id); });
       el.imgSel.appendChild(btn);
     }
     btn.querySelector('span').textContent = name;
@@ -700,13 +1034,16 @@
     var src = getSource(id);
     if (!btn || !src) return;
     var cv = btn.querySelector('canvas'), g = cv.getContext('2d');
-    var k = Math.max(cv.width / src.width, cv.height / src.height);
-    var sw = cv.width / k, sh = cv.height / k;
+    // 直的圖（文字、測試圖）整張縮進去、兩邊留黑；橫的和正方的填滿，只切掉一點邊。
+    var tall = src.height > src.width * 1.1;
+    var k = tall ? Math.min(cv.width / src.width, cv.height / src.height) : Math.max(cv.width / src.width, cv.height / src.height);
+    var sw = Math.min(src.width, cv.width / k), sh = Math.min(src.height, cv.height / k);
+    var dw = sw * k, dh = sh * k;
     g.fillStyle = '#000';
     g.fillRect(0, 0, cv.width, cv.height);
     g.imageSmoothingEnabled = k < 1;
     g.imageSmoothingQuality = 'high';
-    g.drawImage(src, (src.width - sw) / 2, (src.height - sh) / 2, sw, sh, 0, 0, cv.width, cv.height);
+    g.drawImage(src, (src.width - sw) / 2, (src.height - sh) / 2, sw, sh, (cv.width - dw) / 2, (cv.height - dh) / 2, dw, dh);
   }
 
   function selectImage(id) {
@@ -716,20 +1053,29 @@
     mark('raster');
   }
 
+  // 使用者點了縮圖：之前還在讀的上傳檔就不算數了。
+  function pickImage(id) {
+    uploadSeq++;
+    selectImage(id);
+  }
+
   function loadUpload(file) {
     if (!file) return;
+    var my = ++uploadSeq;               // 連續選兩張時，只有最後選的那張算數
     if (file.type && file.type.indexOf('image/') !== 0) {
       text('msg-image', '這個檔案不是圖片，請換一張 JPG 或 PNG。');
       return;
     }
     text('msg-image', '');
     IM.loadFile(file).then(function (cv) {
+      if (my !== uploadSeq) return;
       sources.upload = cv;
       uploadName = file.name || '';
       addThumb('upload', '我的圖片');
       paintThumb('upload');
       selectImage('upload');
     }, function (err) {
+      if (my !== uploadSeq) return;
       text('msg-image', (err && err.message) || '這個檔案讀不出圖片，請換一張 JPG 或 PNG。');
     });
   }
@@ -742,6 +1088,7 @@
       $(name).addEventListener('change', function (e) {
         var v = e.target && e.target.value;
         if (RADIOS[name].indexOf(v) < 0 || state[name] === v) return;
+        if (name === 'panelFace') { setFace(v, true); return; }
         state[name] = v;
         if (name === 'orient') {
           // 板子轉向：面板跟著一起轉，位置照比例換過去。
@@ -760,15 +1107,36 @@
     });
 
     // 滑桿
-    // 拖的時候不把數值寫回這支滑桿（光纖長度會取整，寫回去滑座會跳）；放開後再對齊。
+    // 拖的時候不把數值寫回這支滑桿（免得滑座跳動）；放開後再對齊。
+    // 手指想捲頁面、剛好按在滑桿上時，瀏覽器會先把數值跳到手指的位置，再開始捲動並送出 pointercancel：
+    // 記下按下去那一刻的狀態，收到 pointercancel 就知道其實是在捲頁面，把數值還原。
     function range(id, fn) {
-      var e = $(id);
+      var e = $(id), held = null;
+      function revert() {
+        if (!held) return;
+        var h = held;
+        held = null;
+        state = h.snap;
+        e.value = h.value;
+        if (activeEl === e) activeEl = null;
+        markAll();
+      }
+      e.addEventListener('pointerdown', function (ev) {
+        if (ev.pointerType !== 'touch') { held = null; return; }
+        enableTouch();
+        var snap = {};
+        Object.keys(state).forEach(function (k) { snap[k] = state[k]; });
+        snap.view = { cx: state.view.cx, cy: state.view.cy, zoom: state.view.zoom };
+        held = { snap: snap, value: e.value };
+      });
+      e.addEventListener('pointercancel', revert);
+      e.addEventListener('pointerup', function () { held = null; });
       e.addEventListener('input', function () { activeEl = e; fn(+e.value); });
       e.addEventListener('change', function () { if (activeEl === e) activeEl = null; mark(); });
       e.addEventListener('blur', function () { if (activeEl === e) { activeEl = null; mark(); } });
     }
-    range('cols', function (v) { state.cols = v; mark('layout'); });
-    range('rows', function (v) { state.rows = v; mark('layout'); });
+    range('cols', function (v) { state.wantCols = v; mark('layout'); });
+    range('rows', function (v) { state.wantRows = v; mark('layout'); });
     range('fiberD', function (v) { state.fiberD = v; mark('layout', 'kin', 'kout'); });
     range('na', function (v) { state.na = v; mark('kin', 'kout', 'eye'); });
     range('fiberLen', function (v) { state.fiberLen = lenFromSlider(v); mark('trans'); });
@@ -795,8 +1163,8 @@
       e.addEventListener('change', function () { activeEl = null; mark('layout'); });
       e.addEventListener('blur', function () { if (activeEl === e) activeEl = null; mark(); });
     }
-    count('colsNum', 'cols');
-    count('rowsNum', 'rows');
+    count('colsNum', 'wantCols');
+    count('rowsNum', 'wantRows');
 
     // 勾選
     $('lockSquare').addEventListener('change', function (e) { state.lockSquare = e.target.checked; mark('layout'); });
@@ -804,8 +1172,8 @@
     $('diffuser').addEventListener('change', function (e) { state.diffuser = e.target.checked; mark(); });
 
     $('fillMax').addEventListener('click', function () {
-      state.cols = cache.max.maxCols;
-      state.rows = cache.max.maxRows;
+      state.wantCols = cache.max.maxCols;
+      state.wantRows = cache.max.maxRows;
       mark('layout');
     });
 
@@ -898,6 +1266,11 @@
     $('zoomFit').addEventListener('click', function () { resetView(); syncTouch(); mark(); });
     bindCanvas(el.canvasA, true);
     bindCanvas(el.canvasB, false);
+    // 觸控：按下「移動面板」後，手指在 A 板上才是拖面板；再按一次，手指回到捲動頁面。
+    $('panelMove').addEventListener('click', function () { setTouchMove(!touchMove); });
+
+    // 翻面：同一顆按鈕，蓋著的時候是「翻回正面」，正面朝上的時候是「翻面蓋上去」。
+    $('panelFlip').addEventListener('click', function () { setFace(state.panelFace === 'down' ? 'up' : 'down', true); });
 
     // 按住比對原圖
     var cmp = $('compare');
@@ -929,16 +1302,42 @@
 
   // ---------------------------------------------------------------- 啟動
 
+  // 說明區裡的數字直接從物理常數填進去，改了常數，說明不會對不上。
+  function fillConstants() {
+    var C = P.CONST, rf = (C.nCore - 1) / (C.nCore + 1);
+    function lost(db) { return num((1 - Math.pow(10, -db / 10)) * 100, 1); }
+    var vals = {
+      samples: String(C.samples),
+      fresnel: num(rf * rf * 100, 1),
+      tau: String(Math.round(C.diffuserTau * 100)),
+      rho: String(Math.round(C.diffuserRho * 100)),
+      edge: String(C.eyeEdgeDeg),
+      lossR: lost(C.alphaDbPerM[0]),
+      lossG: lost(C.alphaDbPerM[1]),
+      lossB: lost(C.alphaDbPerM[2]),
+      core: String(Math.round(C.coreRatio * 100))
+    };
+    var nodes = doc.querySelectorAll('[data-k]');
+    for (var i = 0; i < nodes.length; i++) {
+      var v = vals[nodes[i].getAttribute('data-k')];
+      if (v !== undefined) nodes[i].textContent = v;
+    }
+  }
+
   function start(saved) {
     state = restore(saved);
+    flip.active = false;
     if (started) { markAll(); return; }
     started = true;
     el.canvasA = $('canvasA');
     el.canvasB = $('canvasB');
     el.canvasSection = $('canvasSection');
     el.imgSel = $('imgSel');
+    fillConstants();
     buildThumbs();
     bind();
+    if ((root.matchMedia && root.matchMedia('(any-pointer: coarse)').matches) ||
+        (root.navigator && root.navigator.maxTouchPoints > 0)) enableTouch();
     syncTouch();
     markAll();
   }
@@ -947,8 +1346,13 @@
     start: start,
     getState: function () { return state; },
     // 直接改狀態（測試與除錯用）：setState({ gap: 10 }) 之後整條重算。
+    // cols、rows 當成「想排的根數」，放不下時一樣會被夾住。
     setState: function (patch) {
-      Object.keys(patch || {}).forEach(function (k) { state[k] = patch[k]; });
+      patch = patch || {};
+      Object.keys(patch).forEach(function (k) { state[k] = patch[k]; });
+      if (patch.panelFace !== undefined) flip.active = false;         // 直接改狀態不做翻面動畫
+      if (patch.cols !== undefined && patch.wantCols === undefined) state.wantCols = patch.cols;
+      if (patch.rows !== undefined && patch.wantRows === undefined) state.wantRows = patch.rows;
       markAll();
     },
     // 不等下一個畫格，馬上整條重算、重畫。
@@ -957,6 +1361,12 @@
       if (frame) { root.cancelAnimationFrame(frame); frame = 0; }
       tick();
     },
+    // 把面板翻成 'up'（正面朝上）或 'down'（蓋上去）；animate = false 就不做動畫。
+    setFace: function (face, animate) { setFace(face, animate !== false); },
+    // 螢幕的光現在進不進得了光纖；翻面動畫做到哪了（沒在翻就是 null）。
+    isLit: isLit,
+    flipProgress: function () { return flip.active ? { p: flip.p, to: flip.to } : null; },
+    FLIP_MS: FLIP_MS,
     cache: cache,
     perf: perf,
     lastOutput: function () { return lastOut; }

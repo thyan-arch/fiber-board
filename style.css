@@ -168,6 +168,12 @@ input[type="range"]::-moz-range-thumb {
 .keys label:hover { border-color: var(--ink); }
 .keys input:checked + label { background: var(--ink); border-color: var(--ink); color: var(--plate-hi); font-weight: 700; box-shadow: inset 0 -3px var(--lamp); }
 .keys input:focus-visible + label, .file input:focus-visible + label { outline: 3px solid var(--focus); outline-offset: 2px; z-index: 1; }
+/* 選項的字比較長時，上下排 */
+.keys.stack { flex-direction: column; }
+.keys.stack label { margin: -1px 0 0; padding: 6px 12px; text-align: left; }
+.keys.stack label:first-of-type { margin-top: 0; border-radius: 3px 3px 0 0; }
+.keys.stack label:last-of-type { border-radius: 0 0 3px 3px; }
+.seg .hint { margin-top: 4px; }
 
 .check { grid-template-columns: 20px minmax(0, 1fr); gap: 0 10px; }
 .check input { width: 20px; height: 20px; margin: 0; accent-color: var(--lamp); cursor: pointer; }
@@ -190,36 +196,52 @@ select { width: 100%; }
 .file { position: relative; }
 .file label { display: grid; place-items: center; }
 
-/* 舞台 */
+/* 舞台：兩塊板子共用同一組列（標題一列、畫布一列），標題的字多寡不同時，兩張畫布還是一樣高 */
 .stage {
-  flex: none; height: calc(100% - 128px); min-height: 440px;
-  display: grid; grid-template-columns: minmax(0, 1fr) 92px minmax(0, 1fr);
-  padding: 14px 20px 16px; background: var(--stage); color: var(--stage-ink);
+  flex: none; height: calc(100% - 132px); min-height: 440px;
+  display: grid; grid-template-columns: minmax(0, 1fr) 92px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); row-gap: 8px;
+  padding: 12px 20px 16px; background: var(--stage); color: var(--stage-ink);
 }
-.board { display: flex; flex-direction: column; gap: 10px; }
-figcaption { display: flex; align-items: center; justify-content: space-between; gap: 4px 14px; min-height: 36px; }
-figcaption h2 { font-weight: 400; font-size: 16px; }
-figcaption h2 b { font: 400 22px/1.2 var(--title); margin-right: 10px; }
-figcaption p { font-size: 13px; color: var(--stage-ink-2); }
+.board { grid-row: 1 / span 2; display: grid; grid-template-rows: subgrid; }
+@supports not (grid-template-rows: subgrid) {
+  .board { grid-template-rows: minmax(64px, auto) minmax(0, 1fr); row-gap: 8px; }
+}
+figcaption { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; align-content: start; gap: 2px 12px; }
+figcaption h2 { font-weight: 400; font-size: 16px; min-height: 36px; display: flex; align-items: baseline; flex-wrap: wrap; align-content: center; }
+figcaption h2 b { font: 400 22px/1.2 var(--title); margin-right: 10px; white-space: nowrap; }
+figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: var(--stage-ink-2); }
 .stage button { background: transparent; border-color: #77706d; color: var(--stage-ink); }
 .stage button:hover { border-color: var(--stage-ink); }
 .stage button:active, .stage button[aria-pressed="true"] { background: var(--stage-ink); color: var(--stage); }
 #compare { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; white-space: nowrap; }
-.port { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+#panelMove, #panelFlip { white-space: nowrap; }
+.port { position: relative; min-height: 0; overflow: hidden; }
 /* 佔位：canvas 畫上去之後會蓋住它 */
 .port::before {
   content: ""; position: absolute; inset: 0; margin: auto; height: 96%; aspect-ratio: 210 / 297;
   max-width: 100%; background: var(--stage-board);
 }
-.port canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+/* 手指直的滑動先留給頁面捲動；要拖面板或放大後平移時，由 app.js 改成 none */
+.port canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
 #boardA .port canvas { cursor: grab; }
 #boardA .port canvas:active, #boardB .port canvas:active { cursor: grabbing; }
 .board.is-drop .port { outline: 3px dashed var(--stage-ink); outline-offset: -6px; }
-.link { display: flex; flex-direction: column; gap: 14px; padding: 46px 0 8px; }
+.link { grid-row: 2; display: flex; flex-direction: column; gap: 14px; padding: 0 0 8px; }
 .link svg { flex: 1; min-height: 0; width: 100%; display: block; }
 .link path { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; opacity: .75; }
 .zoom { display: grid; gap: 6px; padding: 0 9px; }
 .zoom button { padding-inline: 4px; }
+
+/* 白話判讀：緊接在舞台下面，一進來就看得到 */
+.verdict {
+  flex: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 28px;
+  padding: 12px 20px 16px; background: var(--sheet); border-bottom: 2px solid var(--ink);
+  font-size: 15px; line-height: 1.55; font-weight: 500;
+}
+.verdict b { display: block; margin-bottom: 1px; font-size: 13px; font-weight: 700; color: var(--lamp); }
+/* 面板正面朝上時多出來的那一行：橫跨整列，排在三句判讀前面 */
+.verdict .face { grid-column: 1 / -1; padding: 8px 12px; border-left: 4px solid var(--lamp); background: var(--plate); }
+.verdict .face[hidden] { display: none; }
 
 /* 讀數與說明 */
 .sheet { flex: none; background: var(--sheet); padding: 0 20px 48px; }
@@ -227,10 +249,6 @@ figcaption p { font-size: 13px; color: var(--stage-ink-2); }
 .reads dt { font-size: 14px; color: var(--ink-2); }
 .main b { font-size: 30px; line-height: 1.25; font-weight: 700; letter-spacing: -.02em; }
 .main small { display: block; font-size: 13px; line-height: 1.5; color: var(--ink-2); }
-.verdict {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 28px;
-  padding: 16px 0 20px; border-top: 2px solid var(--ink); font-size: 16px; font-weight: 500;
-}
 .more { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 14px 24px; padding: 16px 0 4px; border-top: 1px solid var(--line); }
 .more b { font-size: 16px; }
 .more small { font-size: 13px; color: var(--ink-2); display: block; line-height: 1.4; }
@@ -252,8 +270,6 @@ figcaption p { font-size: 13px; color: var(--stage-ink-2); }
   .mast { flex-direction: column; align-items: stretch; }
   .presets button { flex: 1; }
 }
-/* 舞台兩板比較窄時，說明字讓位 */
-@media (max-width: 1180px) { #boardA figcaption p { display: none; } }
 
 /* 平板與聊天側窗：整頁捲動，兩塊板子停在上方，邊調邊看 */
 @media (max-width: 1059px) {
@@ -263,16 +279,17 @@ figcaption p { font-size: 13px; color: var(--stage-ink-2); }
   .presets { display: grid; grid-template-columns: repeat(4, 1fr); }
   main { display: grid; grid-template-columns: minmax(0, 1fr); }
   .bench { display: contents; }
-  .stage { order: 1; position: sticky; top: 0; z-index: 3; height: 52svh; min-height: 300px; padding: 8px 16px 12px; grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1fr); }
+  .stage { order: 1; position: sticky; top: 0; z-index: 3; height: 52svh; min-height: 320px; padding: 8px 16px 12px; grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1fr); }
+  .verdict { order: 1; padding-inline: 16px; grid-template-columns: minmax(0, 1fr); font-size: 16px; }
   .rail { order: 2; overflow: visible; border: 0; }
   .sheet { order: 3; position: relative; z-index: 4; padding-inline: 16px; }
   .jump { display: none; }
-  figcaption { min-height: 44px; }
-  .link { padding-top: 54px; }
+  figcaption h2 { min-height: 44px; }
   .zoom { padding: 0 4px; }
   .group { scroll-margin-top: 53svh; }
   .group .body { padding-inline: 16px; }
   .group summary { padding-inline: 16px; min-height: 52px; }
+  .how summary { min-height: 44px; }
   button, .file label, select, .keys label, input[type="number"] { min-height: 44px; }
   .keys label { padding-block: 9px; }
   input[type="number"] { font-size: 16px; }
@@ -283,28 +300,28 @@ figcaption p { font-size: 13px; color: var(--stage-ink-2); }
 }
 @media (min-width: 620px) and (max-width: 1059px) {
   .rail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-  .verdict { grid-template-columns: minmax(0, 1fr); }
 }
 @media (min-width: 620px) and (max-width: 719px) { figcaption h2 span { display: none; } }
-/* 手機：上下排；A 板會捲走，B 板停在上方 */
+/* 手機：兩塊板子左右並排、一起停在上方（A4 直放的板子本來就只佔畫面一半寬），下面一排是視角按鈕 */
 @media (max-width: 619px) {
   .name p { font-size: 15px; }
   .presets { grid-template-columns: repeat(2, 1fr); gap: 6px; }
   .presets button, .presets button:first-child, .presets button:last-child { margin: 0; border-radius: 3px; padding-inline: 6px; }
-  .stage { display: contents; }
-  .board, .link { background: var(--stage); color: var(--stage-ink); padding: 8px 16px 10px; height: 44svh; min-height: 260px; }
-  #boardA { order: 1; }
-  .link { order: 1; height: auto; min-height: 0; padding-block: 0 4px; }
+  .stage {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
+    column-gap: 10px; row-gap: 6px; padding: 4px 12px 8px; min-height: 340px;
+  }
+  .link { grid-column: 1 / -1; grid-row: 3; padding: 0; }
   .link svg { display: none; }
-  .zoom { grid-template-columns: repeat(3, 1fr); padding: 0; }
-  #boardB { order: 1; position: sticky; top: 0; z-index: 3; }
-  #boardA figcaption p { display: block; }
-  figcaption h2 { font-size: 15px; }
-  .group { scroll-margin-top: 45svh; }
+  .zoom { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 0; }
+  .zoom button { padding-inline: 4px; }
+  figcaption { gap: 0 6px; }
+  figcaption h2 span { display: none; }
+  figcaption h2 b { margin-right: 0; }
+  figcaption button { padding-inline: 8px; font-size: 14px; }
   .main { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .main div:last-child { grid-column: 1 / -1; }
   .more { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .verdict { grid-template-columns: minmax(0, 1fr); }
   .cutport { height: 340px; }
 }
 @media (prefers-reduced-motion: no-preference) {

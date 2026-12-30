@@ -45,8 +45,18 @@
     return c;
   }
 
+  // 四周補 n 圈底色。A4 面板用「填滿裁切」時，正方形的圖只留中間約七成；
+  // 把圖案縮在中間，直放、橫放都不會被切到。
+  function padRows(rows, n, ch) {
+    const w = rows[0].length + 2 * n, blank = ch.repeat(w), side = ch.repeat(n), out = [];
+    for (let i = 0; i < n; i++) out.push(blank);
+    rows.forEach(r => out.push(side + r + side));
+    for (let i = 0; i < n; i++) out.push(blank);
+    return out;
+  }
+
   function makeHeart() {
-    return fromRows([
+    return fromRows(padRows([
       '................',
       '................',
       '...rrr....rrr...',
@@ -63,7 +73,7 @@
       '......rrdd......',
       '.......dd.......',
       '................',
-    ], { '.': '#141a3c', r: '#f2304f', d: '#a3123f', p: '#ff8fa0', w: '#fff4ee' });
+    ], 3, '.'), { '.': '#141a3c', r: '#f2304f', d: '#a3123f', p: '#ff8fa0', w: '#fff4ee' });
   }
 
   function makeCat() {
@@ -89,7 +99,7 @@
       '.....ooooo',
       '..........',
     ];
-    return fromRows(half.map(s => s + s.split('').reverse().join('')),
+    return fromRows(padRows(half.map(s => s + s.split('').reverse().join('')), 4, '.'),
       { '.': '#1d2a57', o: '#f59a3c', d: '#a6501f', p: '#ff8f9c', g: '#a8ec5c', k: '#1c1226', w: '#fff1d8' });
   }
 
@@ -200,7 +210,9 @@
     return { n2, fbm, ridged };
   }
 
-  function makeLandscape() {
+  // 寫成 generator：每畫幾列就 yield 一次，呼叫端可以分段做，不會讓頁面卡住將近一秒。
+  // 一口氣做完（drain）和分段做，畫出來的圖完全一樣。
+  function* genLandscape() {
     const W = 1500, H = 1060, HY = 590, F = 1300, CAM = 0.05; // 單位公里；HY 是地平線列
     const N = makeNoise(20261), n2 = N.n2, fbm = N.fbm, ridged = N.ridged;
     const buf = new Float32Array(W * H * 3), dep = new Float32Array(W * H).fill(1e9);
@@ -210,6 +222,7 @@
 
     // --- 天空與雲 ---
     for (let y = 0; y < HY + 30; y++) {
+      if ((y & 7) === 7) yield;
       const el = Math.max(0.002, (HY - y) / F), t = Math.pow(clamp(el / 0.46, 0, 1), 0.62);
       for (let x = 0; x < W; x++) {
         const dx = (x - W / 2) / F, warm = 0.5 - dx * 0.55;
@@ -252,6 +265,7 @@
     const top = new Int16Array(W).fill(HY + 40), shoreY = new Float32Array(W);
     const zs = []; for (let z = 1.55; z < 36; z *= 1.0055) zs.push(z);
     for (let x = 0; x < W; x++) {
+      if ((x & 15) === 15) yield;
       const q = (x + 0.5 - W / 2) / F;
       let ymin = -1, pz = zs[0];
       for (let k = 0; k < zs.length; k++) {
@@ -272,7 +286,7 @@
     }
     // 陰影：每 3 × 3 像素往太陽方向走幾步
     const SW = Math.ceil(W / 3), SH = Math.ceil((HY + 40) / 3), sh = new Float32Array(SW * SH).fill(1);
-    for (let j = 0; j < SH; j++) for (let i = 0; i < SW; i++) {
+    for (let j = 0; j < SH; j++) { if ((j & 7) === 7) yield; for (let i = 0; i < SW; i++) {
       const x = Math.min(W - 1, i * 3 + 1), y = Math.min(H - 1, j * 3 + 1), z = dep[y * W + x];
       if (z > 1e8) continue;
       const X = (x + 0.5 - W / 2) / F * z, h = CAM + (HY - y) * z / F;
@@ -283,14 +297,14 @@
         if (m <= 0) { m = 0; break; }
       }
       sh[j * SW + i] = clamp(m, 0, 1);
-    }
+    } }
     const shadowAt = (x, y) => {
       const fx = clamp((x - 1) / 3, 0, SW - 1.001), fy = clamp((y - 1) / 3, 0, SH - 1.001), i = fx | 0, j = fy | 0, u = fx - i, v = fy - j;
       const o = j * SW + i;
       return mix(mix(sh[o], sh[o + 1], u), mix(sh[o + SW], sh[o + SW + 1], u), v);
     };
     const fogCol = (x) => { const w = 0.5 - (x - W / 2) / F * 0.55; return [0.47 + 0.16 * w, 0.57 + 0.05 * w, 0.71]; };
-    for (let y = 0; y < HY + 60; y++) for (let x = 0; x < W; x++) {
+    for (let y = 0; y < HY + 60; y++) { if ((y & 3) === 3) yield; for (let x = 0; x < W; x++) {
       const z = dep[y * W + x];
       if (z > 1e8) continue;
       const X = (x + 0.5 - W / 2) / F * z, e = z * 0.0014, h = height(X, z, 9);
@@ -312,7 +326,8 @@
       r *= s * 2.5 + amb * 0.13; g *= s * 2.1 + amb * 0.19; b *= s * 1.55 + amb * 0.32;
       const low = Math.exp(-h * 2.2) * 0.26 * sstep(4, 12, z), f = clamp(FOG(z) + low * (1 - FOG(z)), 0, 0.93), fc = fogCol(x), i = (y * W + x) * 3;
       buf[i] = mix(r, fc[0], f); buf[i + 1] = mix(g, fc[1], f); buf[i + 2] = mix(b, fc[2], f);
-    }
+    } }
+    yield;
     // 稜線抗鋸齒：深度跳很多的地方和上一列混一點
     for (let x = 0; x < W; x++) for (let y = HY + 20; y > 1; y--) {
       const a = dep[y * W + x], b = dep[(y - 1) * W + x];
@@ -327,7 +342,10 @@
         T.push([z, q, r(), r()]);
       }
       T.sort((a, b) => b[0] - a[0]);
+      yield;
+      let done = 0;
       for (const t of T) {
+        if ((++done & 1023) === 0) yield;
         const z = t[0], X = t[1] * z, h = height(X, z, 6);
         if (h < 0.006 || h > 0.75) continue;
         if (fbm(X * 2.2 + 40, z * 2.2, 2) < -0.16) continue; // 林間空地
@@ -355,6 +373,7 @@
     const mir = new Float32Array(W); // 倒影的鏡射線，左右平滑
     for (let x = 0; x < W; x++) { let s = 0, n = 0; for (let d = -14; d <= 14; d += 2) { const q = x + d; if (q >= 0 && q < W) { s += shoreY[q]; n++; } } mir[x] = s / n; }
     for (let x = 0; x < W; x++) {
+      if ((x & 31) === 31) yield;
       for (let y = shoreY[x]; y < H; y++) {
         const z = CAM * F / (y - HY + 0.5), X = (x - W / 2) / F * z, near = clamp((y - HY) / (H - HY), 0, 1);
         const gust = sstep(0.02, 0.30, fbm(X * 1.6 + 9, z * 2.6 + 2, 3) + 0.05);
@@ -382,27 +401,34 @@
     }
 
     // --- 轉成 sRGB ---
+    yield;
     const c = newCanvas(W, H), g = ctx2d(c), im = g.createImageData(W, H), D = im.data;
     const tone = x => l2s(1.12 * x * (1 + x * 0.12) / (1 + x * 0.22));
     for (let i = 0, j = 0; i < buf.length; i += 3, j += 4) { // 飽和度加一點，像相機直出
+      if ((j & 0x3ffff) === 0x3fffc) yield;
       const m = buf[i] * 0.25 + buf[i + 1] * 0.65 + buf[i + 2] * 0.10;
       for (let q = 0; q < 3; q++) D[j + q] = tone(m + (buf[i + q] - m) * 1.28);
       D[j + 3] = 255;
     }
     g.putImageData(im, 0, 0);
-    drawForeground(g, W, H, N);
+    yield;
+    yield* drawForeground(g, W, H, N);
+    yield;
 
     // --- 鏡頭：暗角與細顆粒 ---
     const im2 = g.getImageData(0, 0, W, H), E = im2.data, rr = rng(5);
-    for (let y = 0, j = 0; y < H; y++) for (let x = 0; x < W; x++, j += 4) {
-      const u = x / W - 0.5, v = y / H - 0.5, vg = 1 - 0.42 * (u * u + v * v), n = (rr() + rr() - 1) * 5;
-      E[j] = E[j] * vg + n; E[j + 1] = E[j + 1] * vg + n; E[j + 2] = E[j + 2] * vg + n;
+    for (let y = 0, j = 0; y < H; y++) {
+      if ((y & 127) === 127) yield;
+      for (let x = 0; x < W; x++, j += 4) {
+        const u = x / W - 0.5, v = y / H - 0.5, vg = 1 - 0.42 * (u * u + v * v), n = (rr() + rr() - 1) * 5;
+        E[j] = E[j] * vg + n; E[j + 1] = E[j + 1] * vg + n; E[j + 2] = E[j + 2] * vg + n;
+      }
     }
     g.putImageData(im2, 0, 0);
     return c;
   }
 
-  function drawForeground(g, W, H, N) {
+  function* drawForeground(g, W, H, N) {
     const r = rng(4242), rgb = (a, b, c) => 'rgb(' + (a | 0) + ',' + (b | 0) + ',' + (c | 0) + ')';
     const bank = x => 962 - 58 * Math.pow(Math.abs(x - 830) / 830, 1.7) + 13 * N.fbm(x * 0.006, 3, 4) * 2;
     // 岸的底色與泥土邊
@@ -419,8 +445,9 @@
       g.fillStyle = rgb(v * 0.42, v * 0.42, v * 0.42); g.beginPath(); g.ellipse(x, y, s * 1.5, s, 0, 0, 7); g.fill();
       g.fillStyle = rgb(v * 1.35, v * 1.25, v * 1.08); g.beginPath(); g.ellipse(x - s * 0.3, y - s * 0.32, s * 0.95, s * 0.5, -0.2, 0, 7); g.fill();
     }
-    const grass = (y0, y1, n) => { // 由後往前一排一排長
+    const grass = function* (y0, y1, n) { // 由後往前一排一排長
       for (let k = 0; k < n; k++) {
+        if ((k & 1023) === 1023) yield;
         const t = k / n, y = mix(y0, y1, t) + r() * 8, x = r() * (W + 40) - 20;
         if (y < bank(x) + 3) continue;
         const sc = 0.45 + 1.5 * clamp((y - 900) / 170, 0, 1);
@@ -460,12 +487,13 @@
         }
       }
     };
-    grass(895, 985, 9000);
+    yield* grass(895, 985, 9000);
     // 中間偏右一小叢，左右各一群，讓直式裁切也看得到樹
-    conifer(1052, bank(1052) + 10, 262, 0.17, 0.95); conifer(1012, bank(1012) + 13, 196, 0.19, 0.9); conifer(1094, bank(1094) + 14, 168, 0.2, 1);
-    conifer(1330, bank(1330) + 8, 350, 0.17, 0.8); conifer(1465, bank(1465) + 12, 520, 0.18, 0.85); conifer(1398, bank(1398) + 22, 410, 0.18, 1);
-    conifer(300, bank(300) + 6, 330, 0.17, 0.85); conifer(35, bank(35) + 10, 700, 0.17, 0.75); conifer(215, bank(215) + 16, 520, 0.17, 0.95); conifer(122, bank(122) + 26, 660, 0.17, 1.05);
-    grass(925, 1085, 15000);
+    const trees = [[1052, 10, 262, 0.17, 0.95], [1012, 13, 196, 0.19, 0.9], [1094, 14, 168, 0.2, 1],
+      [1330, 8, 350, 0.17, 0.8], [1465, 12, 520, 0.18, 0.85], [1398, 22, 410, 0.18, 1],
+      [300, 6, 330, 0.17, 0.85], [35, 10, 700, 0.17, 0.75], [215, 16, 520, 0.17, 0.95], [122, 26, 660, 0.17, 1.05]];
+    for (const q of trees) { conifer(q[0], bank(q[0]) + q[1], q[2], q[3], q[4]); yield; }
+    yield* grass(925, 1085, 15000);
     // 野花
     for (let k = 0; k < 260; k++) {
       const x = r() * W, y = 975 + r() * 82;
@@ -540,23 +568,55 @@
     return c;
   }
 
-  // 同一張圖只畫一次；每次 make() 給一份新的複本，呼叫端改了也不會影響下一次
-  const cache = {};
-  function once(id, fn) {
-    return function () {
-      const m = cache[id] || (cache[id] = fn()), c = newCanvas(m.width, m.height);
+  // 同一張圖只畫一次；每次 make() 給一份新的複本，呼叫端改了也不會影響下一次。
+  // 風景照要算將近一秒，所以另外提供 prepare()：切成每段約 10 毫秒慢慢算，算好之前頁面照常可以操作。
+  // 還沒算完就呼叫 make() 的話，會把剩下的一口氣算完。
+  const master = {}, pending = {};
+  const nowMs = () => (root.performance && performance.now ? performance.now() : Date.now());
+  function entry(id, name, kind, fn, isGen) {
+    function get() {
+      if (!master[id]) {
+        if (isGen) {
+          const it = pending[id] ? pending[id].it : fn();
+          let r;
+          do { r = it.next(); } while (!r.done);
+          master[id] = r.value;
+        } else {
+          master[id] = fn();
+        }
+      }
+      return master[id];
+    }
+    function make() {
+      const m = get(), c = newCanvas(m.width, m.height);
       ctx2d(c).drawImage(m, 0, 0);
       return c;
-    };
+    }
+    function prepare() {
+      if (master[id] || !isGen) { get(); return Promise.resolve(); }
+      if (pending[id]) return pending[id].promise;
+      const it = fn(), p = pending[id] = { it: it, promise: null };
+      p.promise = new Promise(resolve => {
+        (function step() {
+          if (master[id]) { resolve(); return; }       // 中途有人呼叫 make()，已經算完了
+          const t0 = nowMs();
+          let r;
+          do { r = it.next(); } while (!r.done && nowMs() - t0 < 10);
+          if (r.done) { master[id] = r.value; resolve(); } else root.setTimeout(step, 0);
+        })();
+      });
+      return p.promise;
+    }
+    return { id: id, name: name, kind: kind, make: make, prepare: prepare, ready: () => !!master[id], slow: !!isGen };
   }
   const builtins = [
-    ['heart', '像素愛心', 'pixel', makeHeart],
-    ['cat', '像素貓', 'pixel', makeCat],
-    ['scene8', '像素小風景', 'pixel', makeScene8],
-    ['landscape', '風景照', 'photo', makeLandscape],
-    ['text', '文字', 'text', makeText],
-    ['chart', '解析度測試圖', 'chart', makeChart],
-  ].map(a => ({ id: a[0], name: a[1], kind: a[2], make: once(a[0], a[3]) }));
+    entry('heart', '像素愛心', 'pixel', makeHeart),
+    entry('cat', '像素貓', 'pixel', makeCat),
+    entry('scene8', '像素小風景', 'pixel', makeScene8),
+    entry('landscape', '風景照', 'photo', genLandscape, true),
+    entry('text', '文字', 'text', makeText),
+    entry('chart', '解析度測試圖', 'chart', makeChart),
+  ];
 
   // ---------- 上傳 ----------
   const MAX_UPLOAD = 2048;
@@ -623,7 +683,8 @@
         for (let q = 0; q < 3; q++) { D[i + q] = s8[o + q]; data[j + q] = S2L[s8[o + q]]; }
       }
       g.putImageData(im, 0, 0);
-      blocksAcross = nx;
+      // 格數調得比來源圖還細時，只是把同一格切得更碎，看得到的格子還是來源圖那幾格。
+      blocksAcross = Math.min(nx, blocksAcross);
     }
     return { canvas, w, h, data, mmPerPx, blocksAcross };
   }
