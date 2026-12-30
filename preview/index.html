@@ -372,6 +372,11 @@
 
 <!-- 立體實驗區用 three.js（整個網頁唯一的外部函式庫）。載不到時 app 會自己退回平面圖。 -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+  // three.js 沒載到時（沒有網路、被擋掉），下一行的 OrbitControls 會因為找不到 THREE 而丟出錯誤。
+  // 先放一個空殼讓它安靜地跑完；app 看到沒有 THREE.WebGLRenderer，就知道沒載到，改用平面圖。
+  if (!window.THREE) window.THREE = { EventDispatcher: function () {} };
+</script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <script src="js/physics.js"></script>
 <script src="js/images.js"></script>

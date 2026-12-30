@@ -40,6 +40,7 @@
  *   handle.setView('overview' | 'boardA' | 'side'（從側面看：調面板高度用）| 'boardB' | 'back'（從後面看接線）)
  *   ★handle.setLabels(true | false)：開關部件名稱（發光面板／A 板／光纖／B 板，和左上角那行光的路線）
  *   ★handle.setNotes([字串…])：左下角的說明多加幾行（例如「B 板畫面已調亮 12 倍」）。
+ *   ★handle.setKeepOut([{ x0, y0, x1, y1 }…])：名牌要避開的區域（容器裡的 CSS 像素），例如頁面疊在畫面上的提示。
  *   ★handle.isFlipping() -> boolean：翻面動畫是不是還在做。
  *   handle.getEye() -> { ex, ey, ez }、handle.resize()、handle.dispose()
  *
@@ -1624,8 +1625,10 @@
     // 排名牌：重要的先排（距離 > 面板 > B 板 > A 板 > 光纖）。和已經排好的、或角落的說明疊到，
     // 就往上或往下讓開；讓不開就先不顯示（總比兩塊字疊在一起好）。
     var LABEL_ORDER = ['dist', 'panel', 'b', 'a', 'fiber'];
+    var keepOut = [];                 // 呼叫端說「這幾塊有別的東西，名牌不要放上去」（畫面裡的像素座標）
     function layoutLabels() {
       var placed = [], i, j, L, w;
+      for (i = 0; i < keepOut.length; i++) placed.push(keepOut[i]);
       if (cornerBox.flowW) placed.push({ x0: 8, y0: 8, x1: 8 + cornerBox.flowW, y1: 8 + cornerBox.flowH });
       if (cornerBox.noteW) placed.push({ x0: 8, y0: lastH - 8 - cornerBox.noteH, x1: 8 + cornerBox.noteW, y1: lastH - 8 });
       for (i = 0; i < LABEL_ORDER.length; i++) {
@@ -1753,12 +1756,15 @@
         if (inView(p, 30)) placeLabel(L, p.x, p.y, 0, L.h / 2 + 10, false); else hideLabel(L);
       } else { hideDim(); hideLabel(L); }
 
-      // A 板：外框靠觀眾、靠左的那個角，名稱放在它左下方
+      // A 板：外框靠觀眾、靠左的那個角；名稱放在這個角的外側（背對板子中心的那一邊），才不會蓋在面板上
       L = LABELS.a;
       setLabelText(L, narrow ? 'A 板' : 'A 板（收光）');
       p = toScreen(g.aLeft - FRAME_W, A_TOP - FRAME_H, g.Az + H / 2 + FRAME_W, scrA);
       if (!L.w) { L.w = L.chip.offsetWidth; L.h = L.chip.offsetHeight; }
-      if (inView(p, 30)) placeLabel(L, p.x, p.y, -(L.w / 2 + 16), L.h / 2 + 14, true); else hideLabel(L);
+      if (inView(p, 30)) {
+        var ac = toScreen(g.Ax, A_TOP, g.Az, scrB);
+        placeLabel(L, p.x, p.y, (p.x <= ac.x ? -1 : 1) * (L.w / 2 + 16), (p.y >= ac.y ? 1 : -1) * (L.h / 2 + 14), true);
+      } else hideLabel(L);
 
       // 發光面板：放在它在畫面上最高的那一點上面
       L = LABELS.panel;
@@ -2060,6 +2066,18 @@
       }
       panelChanged(moved, lifted);
     }
+    // 觸控事件的兩個坑（OrbitControls 的觸控是用 touchstart／touchmove 做的，而且一律呼叫 preventDefault）：
+    //   1. 一串 touchmove 裡，第一個沒有被取消的話，瀏覽器後面送來的就都是「不能取消」的。
+    //      單指拖面板時 OrbitControls 是停用的、不會去取消它；等第二根手指放下、換它接手縮放時，
+    //      它對不能取消的事件呼叫 preventDefault，主控台就一直冒錯誤。所以這裡自己先把每個 touchmove 取消掉
+    //      （畫布本來就是 touch-action: none，沒有預設動作會被吃掉）。
+    //   2. 頁面還在慣性捲動時按到畫面上，整串事件從頭就不能取消：這種的不交給 OrbitControls（那一下本來就只是讓頁面停住）。
+    function onTouchGuard(e) {
+      if (!e.cancelable) { e.stopImmediatePropagation(); return; }
+      if (e.type === 'touchmove') e.preventDefault();
+    }
+    canvas.addEventListener('touchstart', onTouchGuard, { capture: true, passive: false });
+    canvas.addEventListener('touchmove', onTouchGuard, { capture: true, passive: false });
     canvas.addEventListener('pointerdown', onDown, true);
     canvas.addEventListener('pointermove', onMove);
     canvas.addEventListener('pointerup', onUp);
@@ -2185,6 +2203,19 @@
       requestRender();
     }
 
+    // 名牌要避開的區域（例如頁面疊在畫面上的提示文字）。rects = [{ x0, y0, x1, y1 }]，單位是容器裡的 CSS 像素。
+    function setKeepOut(rects) {
+      if (disposed) return;
+      var next = [];
+      if (rects && rects.length) for (var i = 0; i < rects.length; i++) {
+        var r = rects[i];
+        if (r && isFinite(r.x0) && isFinite(r.y0) && r.x1 > r.x0 && r.y1 > r.y0) next.push({ x0: +r.x0, y0: +r.y0, x1: +r.x1, y1: +r.y1 });
+      }
+      if (JSON.stringify(next) === JSON.stringify(keepOut)) return;
+      keepOut = next;
+      requestRender();
+    }
+
     function setNotes(list) {
       if (disposed) return;
       var next = [];
@@ -2203,6 +2234,8 @@
       if (ro) ro.disconnect();
       root.removeEventListener('resize', resize);
       if (mq) { if (mq.removeEventListener) mq.removeEventListener('change', onMq); else if (mq.removeListener) mq.removeListener(onMq); }
+      canvas.removeEventListener('touchstart', onTouchGuard, true);
+      canvas.removeEventListener('touchmove', onTouchGuard, true);
       canvas.removeEventListener('pointerdown', onDown, true);
       canvas.removeEventListener('pointermove', onMove);
       canvas.removeEventListener('pointerup', onUp);
@@ -2239,6 +2272,7 @@
       setEnvironment: setEnvironment,
       setCones: setCones,
       setNotes: setNotes,
+      setKeepOut: setKeepOut,
       setView: function (name) { if (!disposed) setView(name, false); },
       setLabels: function (on) { if (disposed) return; labelsOn = !!on; requestRender(); },
       isFlipping: function () { return !!flipAnim; },

@@ -93,6 +93,7 @@
   var started = false;
   var cache = {
     size: null, max: null, fibers: null, kin: null, kout: null,
+    kflat: null,                        // 面板正面朝上時用的收光核：背蓋直接躺在板子上（距離 0）
     raster: null, mips: null, kind: 'pixel',
     levels: null, input: null, src: null, trans: null, output: null, eye: null, stats: null,
     clampedCols: false, clampedRows: false,
@@ -305,6 +306,8 @@
     }
     if (dirty.kin) {
       cache.kin = P.buildKernel({ a: a, gap: state.gap, na: state.na });
+      // 面板正面朝上時是躺在板子上的（不管「離光纖端面多遠」調到多少）：背蓋貼著端面，被蓋到的光纖完全沒有光。
+      cache.kflat = P.buildKernel({ a: a, gap: 0, na: state.na });
       dirty.sample = true;
       dirty.kin = false;
     }
@@ -334,8 +337,9 @@
       cache.rev++;
       if (!cache.input || cache.input.length !== n * 3) cache.input = new Float32Array(n * 3);
       // 面板蓋著：光纖看到螢幕。正面朝上：面板那塊範圍是不發光的背面（輸入 0），範圍外照樣看到房間的光。
+      // 正面朝上時面板躺在板子上，用距離 0 的核；翻面蓋上去、還沒落定的那一小段時間，背面還在半空中，照原本的距離算。
       P.samplePanel({
-        fibers: cache.fibers, kernel: cache.kin,
+        fibers: cache.fibers, kernel: state.panelFace === 'up' ? cache.kflat : cache.kin,
         panel: { x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH, mips: lit ? cache.mips : BACK },
         ambientIn: cache.levels.ambientIn, samples: SAMPLES, out: cache.input
       });
@@ -394,6 +398,7 @@
     d3.hintDone = true;
     var h = $('hint-3d');
     if (h) h.classList.add('is-done');
+    if (h3) h3.setKeepOut([]);
   }
 
   // 開立體畫面。開不起來（不支援 WebGL、three.js 沒載到）回傳 false，原因記在 d3.failed。
@@ -401,7 +406,8 @@
     if (h3) return true;
     if (d3.failed) return false;
     var why = '';
-    if (!S3 || !root.THREE || !root.THREE.OrbitControls) why = '立體畫面的程式沒有載到（要連上網路才載得到），先用平面圖。';
+    // index.html 在 three.js 沒載到時會放一個空殼的 THREE（免得 OrbitControls 丟錯誤），所以要看 WebGLRenderer 在不在。
+    if (!S3 || !root.THREE || !root.THREE.WebGLRenderer || !root.THREE.OrbitControls) why = '立體畫面的程式沒有載到（要連上網路才載得到），先用平面圖。';
     else if (!S3.supported()) why = '這個瀏覽器開不了立體畫面（不支援 WebGL），改用平面圖。';
     if (!why) {
       try {
@@ -526,13 +532,21 @@
       notes.push('B 板和光纖的亮度已調亮 ' + (e >= 10 ? num(e, 0) : num(e, 1)) + ' 倍，實際暗很多。');
     }
     h3.setNotes(notes);
+
+    // 「抓著面板拖拖看」的提示是疊在畫面上的：告訴場景那一塊有東西，部件名稱不要放到它下面。
+    var hint = $('hint-3d'), keep = [];
+    if (hint && !d3.hintDone && hint.offsetWidth) {
+      keep.push({ x0: hint.offsetLeft - 2, y0: hint.offsetTop - 2, x1: hint.offsetLeft + hint.offsetWidth + 2, y1: hint.offsetTop + hint.offsetHeight + 2 });
+    }
+    h3.setKeepOut(keep);
   }
 
   function buildScene() {
+    var lying = state.panelFace === 'up';       // 正面朝上：面板躺在板子上，剖面圖也照這樣畫
     return {
       W: cache.size.W, H: cache.size.H, margin: state.margin,
       fibers: cache.fibers, d: state.fiberD, a: cache.kin.a, na: state.na, theta: cache.kin.theta,
-      kernelIn: cache.kin, kernelOut: cache.kout,
+      kernelIn: lying ? cache.kflat : cache.kin, kernelOut: cache.kout,
       input: cache.input, output: cache.output, eye: cache.eye,
       panel: {
         x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH,
@@ -541,7 +555,7 @@
       },
       lit: cache.lit,
       levels: cache.levels, tau: P.CONST.diffuserTau,
-      gap: state.gap, fiberLen: state.fiberLen,
+      gap: lying ? 0 : state.gap, fiberLen: state.fiberLen,
       diffuser: state.diffuser, diffDist: state.diffDist,
       exposure: state.exposure, compare: compare, mapMode: state.mapMode,
       miswire: state.miswire, dead: state.dead,
