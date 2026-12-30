@@ -756,7 +756,14 @@
     var paperGroup = new THREE.Group(), panelGroup = new THREE.Group(), fiberGroup = new THREE.Group();
     var lightGroup = new THREE.Group(), blockGroup = new THREE.Group(), slotGroup = new THREE.Group();
     lightGroup.visible = false; blockGroup.visible = false; slotGroup.visible = false;
-    scene.add(deskGroup, aGroup, bGroup, paperGroup, fiberGroup, slotGroup, panelGroup, blockGroup, lightGroup);
+    // 燈箱：光源、卡槽、圖片是一組，掛在同一個轉軸上（boxPivot 在轉軸的位置、繞 X 轉；boxInner 把座標移回世界座標）。
+    // 三個群組自己的 position 一律照「蓋著」的時候算，掀起來只轉 boxPivot：其他地方讀到的都是蓋著的位置。
+    // 支架（立柱、底座、轉軸）不跟著轉，放在 fixedGroup。螢幕模式的面板也在裡面，那時 boxPivot 不轉。
+    var boxPivot = new THREE.Group(), boxInner = new THREE.Group(), fixedGroup = new THREE.Group();
+    boxPivot.add(boxInner);
+    boxInner.add(slotGroup, panelGroup, lightGroup);
+    fixedGroup.visible = false;
+    scene.add(deskGroup, aGroup, bGroup, paperGroup, fiberGroup, fixedGroup, boxPivot, blockGroup);
     var bFrontMesh = null;
 
     // 把群組裡的東西清掉（幾何跟著丟，材質是共用的不丟）。
@@ -1207,11 +1214,13 @@
     var unitBoxGeo = keep(new THREE.BoxGeometry(1, 1, 1)), unitCylGeo = keep(new THREE.CylinderGeometry(1, 1, 1, 16));
     var slotParts = null, slotNow = null;
     function buildSlot() {
-      function bx(mat) { var m = new THREE.Mesh(unitBoxGeo, mat); slotGroup.add(m); return m; }
-      function cy(mat) { var m = new THREE.Mesh(unitCylGeo, mat); slotGroup.add(m); return m; }
+      function bx(mat, fixed) { var m = new THREE.Mesh(unitBoxGeo, mat); (fixed ? fixedGroup : slotGroup).add(m); return m; }
+      function cy(mat, fixed) { var m = new THREE.Mesh(unitCylGeo, mat); (fixed ? fixedGroup : slotGroup).add(m); return m; }
       slotParts = {
         wallF: bx(M.rail), wallB: bx(M.rail), lipFT: bx(M.rail), lipFB: bx(M.rail), lipBT: bx(M.rail), lipBB: bx(M.rail), stop: bx(M.rail),
-        postL: cy(M.stand), postR: cy(M.stand), footL: cy(M.stand), footR: cy(M.stand), base: bx(M.stand),
+        // 不跟著轉的：立柱（到轉軸的高度）、腳、底座、轉軸；跟著燈箱轉的：轉軸以上那一段立桿（riser）和橫臂
+        postL: cy(M.stand, true), postR: cy(M.stand, true), footL: cy(M.stand, true), footR: cy(M.stand, true), base: bx(M.stand, true), hinge: cy(M.rail, true),
+        riserL: cy(M.stand), riserR: cy(M.stand),
         armLampL: bx(M.stand), armLampR: bx(M.stand), armSlotL: bx(M.stand), armSlotR: bx(M.stand)
       };
     }
@@ -1231,9 +1240,9 @@
     }
     function placeSlot() {
       var sl = slotNow = slotGeom();
-      if (!sl) { slotGroup.visible = false; return; }
+      if (!sl) { slotGroup.visible = false; fixedGroup.visible = false; return; }
       if (!slotParts) buildSlot();
-      slotGroup.visible = true;
+      slotGroup.visible = true; fixedGroup.visible = true;
       var Q = slotParts, hw = RAIL_W / 2, hh = RAIL_H / 2, lipT = 1.1, lipOff = 2.1;
       var yLo = Math.max(A_TOP - 0.4, sl.y - hh), yHi = sl.y + hh;
       var low = gapNow() >= lipOff + lipT + 0.4;                 // 卡槽貼著板子時，下面那片唇會陷進板子裡：先不畫
@@ -1252,11 +1261,15 @@
       var L = stack.light, lc = lightCenterXZ(tmpL), lampY = lightGroup.position.y, lampBack = lc.z - L.h / 2 - LAMP_BEZEL;
       var zP = Math.min(sl.zB - hw, lampBack, g.Az - g.H / 2 - FRAME_W) - POST_BACK;
       var px = Math.max(4, Math.min(L.w, panel.w) / 2 - 14), top = lampY + LAMP_T / 2 + 3, i;
-      var xs = [lc.x - px, lc.x + px], posts = [Q.postL, Q.postR], feet = [Q.footL, Q.footR];
+      var xs = [lc.x - px, lc.x + px], posts = [Q.postL, Q.postR], feet = [Q.footL, Q.footR], risers = [Q.riserL, Q.riserR];
       var armsL = [Q.armLampL, Q.armLampR], armsS = [Q.armSlotL, Q.armSlotR];
       var ya = lampY + LAMP_T / 2 + 0.3, ys = Math.max(A_TOP + 1.9, sl.y);
+      // 轉軸：在卡槽的高度、立柱的位置，沿 X。燈箱掀起來就是繞著它轉（像開筆電）。
+      sl.hy = ys; sl.hz = zP;
+      Q.hinge.position.set(lc.x, ys, zP); Q.hinge.rotation.set(0, 0, Math.PI / 2); Q.hinge.scale.set(POST_R + 1.6, 2 * px + 16, POST_R + 1.6);
       for (i = 0; i < 2; i++) {
-        posts[i].position.set(xs[i], top / 2, zP); posts[i].scale.set(POST_R, top, POST_R);
+        posts[i].position.set(xs[i], ys / 2, zP); posts[i].scale.set(POST_R, ys, POST_R);
+        risers[i].position.set(xs[i], (ys + top) / 2, zP); risers[i].scale.set(POST_R, Math.max(0.01, top - ys), POST_R);
         feet[i].position.set(xs[i], 1.5, zP); feet[i].scale.set(POST_R + 5, 3, POST_R + 5);
         setBox(armsL[i], xs[i] - 1.7, xs[i] + 1.7, ya - 1.7, ya + 1.7, zP, lampBack + 0.5);
         setBox(armsS[i], xs[i] - 1.7, xs[i] + 1.7, ys - 1.6, ys + 1.6, zP, sl.zB - hw + 0.3);
@@ -1332,12 +1345,10 @@
       panelCenterXZ(tmpC);
       var film = panel.kind === 'film', y0 = A_TOP + panelGap(), rot, a;
       pose.x = tmpC.x; pose.pivY = y0; pose.pivZ = tmpC.z - panel.h / 2;
-      if (film && panel.card) {
-        // 卡片要整張抽出來才立得起來：立著（k > 0）的位置一律從「完全抽出」算，不管 panel.x 現在滑到哪
-        // 前四分之一先往左退出軌道，接著才轉（兩段稍微重疊，各自緩入緩出）
-        rot = ease((k - 0.15) / 0.85); a = rot * Math.PI / 2;
-        pose.x = (k > 0 ? g.aLeft + panel.card.xOut + panel.w / 2 : tmpC.x) - CARD_STAND_SHIFT * smooth(0, 0.25, k);
-        pose.pivZ = tmpC.z + panel.h / 2 - panel.h * Math.cos(a);
+      if (isSep() && film) {
+        // 光源和圖片分開：整個燈箱繞後面的轉軸掀起來（placePanel 轉 boxPivot），卡片留在卡槽裡，自己不動
+        pose.rot = ease(k); pose.th = Math.PI;
+        return pose;
       } else {
         rot = ease(k); a = rot * Math.PI / 2;
         if (!film) pose.pivY = y0 + (A_TOP + BEZEL + STAND_REST - y0) * Math.sin(a);
@@ -1351,6 +1362,7 @@
       if (!panel || panel.hidden) { panelGroup.visible = false; haloMesh.visible = false; glowMesh.visible = false; return; }
       panelGroup.visible = true;
       var q = standPose(standK), ys = PANEL_T / 2 + 0.25, hh = panel.h / 2;
+      placeBox();
       flipAngle = q.th;
       var cs = Math.cos(q.th), sn = Math.sin(q.th);
       var y = q.pivY - ys * cs + hh * sn, z = q.pivZ - ys * sn - hh * cs;
@@ -1363,11 +1375,28 @@
       // 面板四周那圈漏出來的光只有螢幕才有（透明片自己不發光）；一抬起來就消失
       placeHalo(tmpC.x, tmpC.z, panel.kind !== 'film' ? clamp(1 - (y - yDown) / 22, 0, 1) : 0);
     }
+    // 燈箱現在掀到幾度（弧度；0 = 蓋著，π/2 = 立直）。螢幕模式、或沒有卡槽時是 0。
+    function boxAngle(k) { return isSep() && slotNow && isFinite(slotNow.hy) ? ease(k === undefined ? standK : k) * Math.PI / 2 : 0; }
+    function boxUp() { return boxAngle() > 0; }
+    function placeBox() {
+      var a = boxAngle();
+      if (a > 0) { boxPivot.position.set(0, slotNow.hy, slotNow.hz); boxPivot.rotation.set(-a, 0, 0); boxInner.position.set(0, -slotNow.hy, -slotNow.hz); }
+      else { boxPivot.position.set(0, 0, 0); boxPivot.rotation.set(0, 0, 0); boxInner.position.set(0, 0, 0); }
+    }
     // 立著的圖（螢幕或卡片）四個角在世界座標的位置：下左、下右、上左、上右（照 k 成的姿勢算；取景、名牌用）
     var standPts = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
     function standCorners(k) {
       var q = standPose(k), hw = panel.w / 2 + (panel.kind === 'film' ? 0 : BEZEL), ex = panel.kind === 'film' ? 0 : BEZEL;
       var cs = Math.cos(q.th), sn = Math.sin(q.th);
+      if (isSep() && panel.kind === 'film') {
+        // 燈箱：蓋著時的位置繞轉軸轉 a（靠觀眾的那條邊往上抬）
+        var ba = boxAngle(k), bc = Math.cos(ba), bs = Math.sin(ba), hy = ba > 0 ? slotNow.hy : q.pivY, hz = ba > 0 ? slotNow.hz : q.pivZ;
+        for (var j = 0; j < 4; j++) {
+          var dy = q.pivY - hy, dz = q.pivZ + ((j & 2) ? panel.h : 0) - hz;
+          standPts[j].set(q.x + ((j & 1) ? hw : -hw), hy + dy * bc + dz * bs, hz + dz * bc - dy * bs);
+        }
+        return standPts;
+      }
       // 軸在發光面遠側那條邊上；沿著面往「圖片上緣」走 d：y 加 d·sinθ、z 減 d·cosθ
       for (var i = 0; i < 4; i++) {
         var d = (i & 2) ? panel.h + ex : -ex;
@@ -2144,8 +2173,8 @@
       } else { hideDim(); hideLabel(L); }
 
       // 光源：離圖片多遠（卡槽是空的就寫離光纖多遠）。尺寸線立在光源靠鏡頭、偏左的那個角，從圖片（或板面）量到發光面。
-      if (sep && lightGroup.visible) {
-        var hasF = filmShown() && !isUp, baseY = hasF ? A_TOP + panelGap() : A_TOP, ld = stack.light.dist;      // 圖片立起來了：卡槽是空的，量到光纖
+      if (sep && lightGroup.visible && !isUp) {
+        var hasF = filmShown(), baseY = hasF ? A_TOP + panelGap() : A_TOP, ld = stack.light.dist;      // 圖片立起來了：卡槽是空的，量到光纖
         lightCenterXZ(tmpC);
         var lside = isUp ? 1 : -1;                            // 圖片立在左邊的時候，尺寸線和名牌改放右邊，才不會蓋在圖上
         dimCornerOf(tmpC.x, tmpC.z, stack.light.w / 2 + LAMP_BEZEL, stack.light.h / 2 + LAMP_BEZEL, lightGroup.position.y, lside, false);
@@ -2164,7 +2193,7 @@
 
       // 光源的名牌：放在燈板在畫面上最高那一點的上面，寫明它朝下發光（畫面很窄時不放，距離的名牌已經寫了「光源」）
       L = LABELS.lamp;
-      if (sep && lightGroup.visible && !narrow) {
+      if (sep && lightGroup.visible && !narrow && !isUp) {
         setLabelText(L, '光源（朝下發光）');
         if (!L.w) { L.w = L.chip.offsetWidth; L.h = L.chip.offsetHeight; }
         var lp2 = lightGroup.position, lw2 = stack.light.w / 2 + LAMP_BEZEL, lh2 = stack.light.h / 2 + LAMP_BEZEL, ltop = 1e9, lsx = 0, lany = false;
@@ -2296,7 +2325,7 @@
     }
     // 光源現在有多「透明」（0–1）：鏡頭在它上方、又往下看得夠陡時，外殼變成半透明的框，看得到底下的圖片和擋光片。
     function ghostK() {
-      if (!isSep() || !lightGroup.visible) return 0;
+      if (!isSep() || !lightGroup.visible || boxUp()) return 0;
       if (camera.position.y <= lightGroup.position.y + LAMP_T) return 0;
       return smooth(GHOST_PITCH - 8, GHOST_PITCH + 6, camPitch());
     }
@@ -2361,7 +2390,7 @@
     // 卡槽的軌道（從側面看才抓得到）：卡槽是空的時候，抓著它上下拖是調整整副卡槽的高度。
     function pickRail(e, k) {
       var sl = slotNow;
-      if (!sl || !slotGroup.visible || camPitch() > TILT_FLAT) return null;
+      if (!sl || !slotGroup.visible || camPitch() > TILT_FLAT || standing()) return null;      // 燈箱掀著的時候不能調
       if (panel.card && panel.card.locked) return null;
       var cx = (sl.x0 + sl.x1 + RAIL_W) / 2, hx = (sl.x1 + RAIL_W - sl.x0) / 2;
       var a = pickAABB('film', e, cx, sl.y, sl.zF, hx, RAIL_H / 2, RAIL_W / 2, k), b = pickAABB('film', e, cx, sl.y, sl.zB, hx, RAIL_H / 2, RAIL_W / 2, k);
@@ -2386,7 +2415,7 @@
         blockHit = hit;
         if (hit && (!best || hit.distance < best.distance)) best = hit;
       }
-      if (isSep() && lightGroup.visible) {
+      if (isSep() && lightGroup.visible && !standing()) {      // 燈箱掀著的時候光源抓不到
         var lp = lightGroup.position, lhw = stack.light.w / 2 + LAMP_BEZEL, lhh = stack.light.h / 2 + LAMP_BEZEL;
         hit = pickAABB('light', e, lp.x, lp.y + LAMP_T / 2, lp.z, lhw, LAMP_T / 2, lhh, k);
         if (hit && ghostK() > 0.5) {
@@ -2541,7 +2570,7 @@
     var lostPts = [];
     function reframeIfLost(once) {
       if (!sized || drag || camAnim || !panel) return;
-      var sep = isSep() && lightGroup.visible, up = !panel.hidden && panel.face === 'stand';
+      var up = !panel.hidden && panel.face === 'stand', sep = isSep() && lightGroup.visible && !(up || standK > 0);
       if (!sep && !up && !framedStand) return;
       // 一定要看得到的點：光源頂面的四個角、立著的圖的四個角
       var n = 0, i, lost = false, p;
@@ -2943,7 +2972,7 @@
       canvas.removeEventListener('webglcontextrestored', onRestored);
       controls.dispose();
       [deskGroup, aGroup, bGroup, paperGroup, panelGroup, fiberGroup, lightGroup, blockGroup].forEach(clearGroup);
-      scene.remove(slotGroup);
+      scene.remove(boxPivot); scene.remove(fixedGroup);
       for (var i = 0; i < disposables.length; i++) if (disposables[i] && disposables[i].dispose) disposables[i].dispose();
       disposables.length = 0;
       renderer.dispose();

@@ -265,7 +265,7 @@
 
   // A 板。圖片（或螢幕）蓋著時畫的是「光纖看到的那一面」：光纖從下面往上看，圖是正的。
   // 立起來看圖（scene.stand = { k: 立到幾成, up, home }）時它沒有蓋在光纖上：
-  //   螢幕在原地以遠側的邊為軸立起來（drawRising）；圖片（卡片）已經抽到板子左邊外面，這裡不畫。
+  //   螢幕在原地以遠側的邊為軸立起來（drawRising）；分開模式是整個燈箱（光源、卡槽、圖片）掀起來，板子上方不畫它們。
   //   兩種都在畫布左下角畫出它的正面（drawStandInset），跟著 k 淡入。
   // 面板照原本的亮度畫（面板全白 = 螢幕全白），板面和 B 板一樣照環境光算，兩塊板子才能直接比亮暗。
   function drawInput(canvas, scene, view) {
@@ -301,7 +301,8 @@
     }
 
     var hot = scene.hot || '';
-    drawSlot(ctx, scene, t, cw, ch, dpr, hot === 'panel');
+    var boxUp = mode === 'stand' && scene.mode === 'separate';      // 燈箱（光源、卡槽、圖片）整個掀起來了：板子上方什麼都沒有
+    if (!boxUp) drawSlot(ctx, scene, t, cw, ch, dpr, hot === 'panel');
     if (pn && mode === 'stand') {
       if (scene.mode !== 'separate') drawRising(ctx, scene, t, dpr, k);
     } else if (pn) {
@@ -319,7 +320,7 @@
       }
     }
     drawBlock(ctx, scene, t, dpr, hot === 'block');
-    drawLightFrame(ctx, scene, t, cw, ch, dpr, hot === 'light');
+    if (!boxUp) drawLightFrame(ctx, scene, t, cw, ch, dpr, hot === 'light');
     outline(ctx, t, scene, dpr);
     var inset = mode === 'stand' ? drawStandInset(ctx, scene, cw, ch, dpr, k) : null;
     return { visible: visible, vector: vector, mode: mode, k: k, inset: inset };
@@ -739,7 +740,8 @@
     var F = scene.fibers, p = F.pitchX, d = scene.d, a = scene.a, g = scene.gap;
     var tanT = Math.tan(scene.theta);
     var upNow = !!(scene.stand && scene.stand.k > 0);         // 圖（或螢幕）立起來了，沒有蓋在光纖上
-    var sepMode = scene.mode === 'separate', noFilm = (sepMode && !scene.panel) || upNow, bl = scene.block || null;
+    // 燈箱掀起來了：光源和圖片都不在光纖上方，照「螢幕立起來了」那樣畫（圓錐裡只有房間的光）
+    var sepReal = scene.mode === 'separate', sepMode = sepReal && !upNow, noFilm = (sepMode && !scene.panel) || upNow, bl = scene.block || null;
     if (noFilm) g = 4;                              // 沒有圖片：圓錐照比例畫 4 mm 高，再往上就省略
     var blockHigh = !!bl && (noFilm || bl.h > g);   // 擋光片在圖片上面：位置用示意的
     var TOP = (sepMode ? 52 : 0) + (blockHigh ? 28 : 0);    // 最上面留給光源、擋光片的高度（px）
@@ -1009,9 +1011,9 @@
       put(liSpan ? (narrow ? '光源　離光纖 ' + hsT + ' mm' : '光源　離光纖端面 ' + hsT + ' mm（高度是示意，中間省略）') : '這一排的上方沒有光源', 8, yLight + 21, 'left', '#ffe6a8');
       if (bl && blockHigh) put(blSpan ? '擋光片　離光纖端面 ' + fmt(bl.h, 1) + ' mm' + (narrow ? '' : '（高度是示意）') : '擋光片不在這一排的上方', w - 8, yBlockHi + 3, 'right');
       if (!noFilm) put(covered ? (slot ? '圖片（透明片，插在卡槽裡）' : '圖片（透明片）') : (slot ? '卡槽：這一排沒有被圖片蓋到' : '這一排沒有被圖片蓋到'), 8, yE - 16, 'left');
-      else put(upNow ? (narrow ? '圖片立起來了：光直接照到光纖' : '圖片立起來了，卡槽是空的：光直接照到光纖') : (scene.slot ? '卡槽是空的：光直接照到光纖' : '沒有圖片：光直接照到光纖'), 8, yE - 2, 'left');
+      else put(upNow ? (narrow ? '燈箱掀起來了，沒有蓋在光纖上' : '燈箱掀起來了，沒有蓋在光纖上：光纖只收到房間的光') : (scene.slot ? '卡槽是空的：光直接照到光纖' : '沒有圖片：光直接照到光纖'), 8, yE - 2, 'left');
     } else if (upNow) {
-      put(narrow ? '螢幕立起來了，沒有蓋在光纖上' : '螢幕立起來了，沒有蓋在光纖上：光纖只收到房間的光', 8, yE - 2, 'left');
+      put((sepReal ? '燈箱掀起來了' : '螢幕立起來了') + (narrow ? '，沒有蓋在光纖上' : '，沒有蓋在光纖上：光纖只收到房間的光'), 8, yE - 2, 'left');
     } else {
       put(!covered ? '這一排沒有被螢幕蓋到' : '螢幕（發光面朝下）', 8, yE - 7, 'left');
     }

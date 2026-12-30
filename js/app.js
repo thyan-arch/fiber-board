@@ -21,7 +21,7 @@
  *
  * 立起來看圖（state.panelFace，SPEC-3D 第 14 節；取代原本翻 180° 正面朝上的翻面）：兩種擺法都有。
  *   'down' 是蓋著（預設），'stand' 是把圖立起來、正面朝著觀眾，看這張圖長什麼樣子。舊資料裡的 'up' 當成 'stand'。
- *   分開：卡片先往左抽出卡槽，再在板子左邊立起來；蓋回去是先躺下，再從左往右插回卡槽。立著的時候卡槽是空的，物理等同沒有圖片。
+ *   分開：整個燈箱（光源、卡槽、圖片）繞後面的轉軸掀起來，像開筆電（SPEC-3D 第 18 節）；卡片留在卡槽裡。掀著的時候光纖只收到房間的光。
  *   螢幕：原地以遠側那條邊為軸立起來；立著（或還在半路上）的時候它沒有蓋住光纖，光纖只收到房間的光。
  *   動畫由這裡推進（stand.p，stepStand），立體場景和平面圖都照同一個數字畫；途中再按一次就往回走。
  *
@@ -104,21 +104,6 @@
     };
   }
 
-  // 情境按鈕會整組重設的參數：光纖板、光源與圖片的擺法（一律分開）、大小位置與距離、擋光片、另一端怎麼看、組裝誤差。
-  // 使用者自己挑的顯示方式不動：圖片、圖片怎麼放、圖片格數、畫面亮度、亂數種子。
-  // 例外是「影子實驗」：它要的是沒有圖片，所以會把圖片換成「沒有圖片」；之後按別的情境，再換回原本那張。
-  var PRESET_KEYS = ['orient', 'wantCols', 'wantRows', 'lockSquare', 'layout', 'fiberD', 'na', 'fiberLen', 'mixDeg', 'margin',
-    'panelPreset', 'panelW', 'panelH', 'panelCx', 'panelCy', 'gap', 'panelNits', 'panelFace',
-    'lightMode', 'lightDist', 'lightW', 'lightH', 'lightCx', 'lightCy',
-    'blockOn', 'blockShape', 'blockSize', 'blockCx', 'blockCy', 'blockH',
-    'mapMode', 'diffuser', 'diffDist', 'eyeDist', 'ambient', 'boardColor', 'miswire', 'dead'];
-  var PRESETS = {
-    'default': {},
-    // 沒有圖片、光源在 150 mm 高（卡槽是空的，降到 0，光源離光纖就剛好是 150）、直徑 100 mm 的圓片在 40 mm 高。
-    // 圓片用 100 mm：影子中間有一塊直徑約 50 mm 的全黑，整體視角和手機上一眼就看得到（60 mm 的只剩中間幾根是黑的）。
-    shadow: { gap: 0, blockOn: true, blockSize: 100 }
-  };
-  var imgBefore = '';                   // 按「影子實驗」之前用的是哪張圖
   var lastImg = 'scene8';               // 最近用過的那張圖（選了「沒有圖片」以後按「插入圖片」，插回這一張）
 
   // ---------------------------------------------------------------- 狀態與快取
@@ -210,10 +195,7 @@
     s.blockSize = clamp(Math.round(s.blockSize), BLOCK_MIN, BLOCK_MAX);
     s.blockH = clamp(Math.round(s.blockH * 2) / 2, 0, GAP_MAX + LIGHT_MAX);
     s.cardIn = clamp(s.cardIn, 0, 1);
-    if (s.panelFace === 'stand' && s.lightMode !== 'screen') {
-      if (s.img === 'none') s.panelFace = 'down';                   // 卡槽是空的：沒有圖可以立
-      else s.cardIn = 0;                                            // 立著的圖片不在卡槽裡
-    }
+    if (s.panelFace === 'stand' && s.lightMode !== 'screen' && s.img === 'none') s.panelFace = 'down';      // 卡槽是空的：沒有圖可以看
     s.diffDist = clamp(s.diffDist, 0, 30);
     s.eyeDist = clamp(s.eyeDist, 10, 300);
     s.ambient = clamp(s.ambient, 0, 1000);
@@ -265,14 +247,12 @@
   function applyCard() {
     if (!separate()) { cardImg = state.img; swap.active = swap.pending = false; return; }
     var sl = slotNow();
-    state.cardIn = stand.p > 0 ? 0 : clamp(+state.cardIn || 0, 0, 1);       // 立著（或正在立起來）的圖片不在卡槽裡
+    state.cardIn = clamp(+state.cardIn || 0, 0, 1);
     state.panelCx = sl.xOut + state.cardIn * sl.travel + state.panelW / 2;
     state.panelCy = state.lightCy;
   }
   // 卡片現在（或它滑完以後）是不是插著的
   function cardWanted() {
-    if (standUp()) return false;
-    if (stand.p > 0 || stand.ret) return true;                      // 正在蓋回去：躺平以後會插回卡槽
     if (cardImg === 'none' && !swap.pending) return false;
     if (swap.pending) return state.img !== 'none' && swap.endIn > 0.5;
     return (swap.active ? swap.to : state.cardIn) > 0.5;
@@ -293,29 +273,12 @@
   }
   // 選的圖換了（state.img 已經改好）。animate：要不要播「舊的往左抽出、新的從左往右插入」。
   function changeCard(animate) {
-    if (separate() && (standUp() || stand.p > 0 || stand.ret)) {
-      // 圖片立著（或正在立起來、蓋回去）的時候換圖
-      if (state.img === 'none') {
-        // 換成「沒有圖片」：沒有東西可以立了，卡槽直接空著
-        state.panelFace = 'down'; stand.p = 0; stand.ret = false;
-        swap.active = swap.pending = false; cardImg = 'none'; state.cardIn = 1;
-        mark('raster', 'sample');
-        return;
-      }
-      if (stand.p > 0) {
-        // 已經離開卡槽了：直接換上新的那一張，不用再抽一次（正在蓋回去的話，躺平以後帶著新的圖插回去）
-        swap.active = swap.pending = false; cardImg = state.img; state.cardIn = 0;
-        mark('raster', 'sample');
-        return;
-      }
-      if (standUp()) {
-        // 還在往外滑：滑出去以後換上新的，不插回去，接著立起來
-        swap.pending = true; swap.endIn = 0;
-        if (state.cardIn <= 0) takeCard(); else if (!swap.active || swap.to !== 0) slideCard(0);
-        mark('sample');
-        return;
-      }
-      stand.ret = false;                                 // 剛按了蓋回去、卡片還躺在外面：照平常的換圖走（換好會插回去）
+    if (separate() && (standUp() || stand.p > 0) && state.img === 'none') {
+      // 燈箱掀著的時候換成「沒有圖片」：沒有圖可以看了，直接蓋回去，卡槽空著
+      state.panelFace = 'down'; stand.p = 0; stand.ret = false;
+      swap.active = swap.pending = false; cardImg = 'none'; state.cardIn = 1;
+      mark('raster', 'sample');
+      return;
     }
     if (!separate() || !animate || !started || reducedMotion()) {
       cardImg = state.img;
@@ -332,11 +295,6 @@
   // 「抽出圖片／插入圖片」。to：1 = 插到底、0 = 抽出來；不給就是切換。
   function setCard(to) {
     if (!separate()) return;
-    if (standUp() || stand.p > 0 || stand.ret) {
-      // 圖片立著：「插入圖片」就是蓋回去（躺下、插回卡槽）；本來就不在卡槽裡，「抽出」不用做事
-      if (to !== 0) setFace('down', true);
-      return;
-    }
     if (state.img === 'none') {
       // 卡槽是空的：插回最近用過的那張圖
       if (to !== 0) pickImage(lastImg && getSource(lastImg) ? lastImg : 'scene8');
@@ -405,10 +363,7 @@
 
   // 螢幕的光現在進不進得了光纖：螢幕蓋著才有。蓋回去時，要等它真的躺回定位。
   // 光源和圖片分開時，光是從光源來的，一直都有；圖片立著的時候只是卡槽空了（見 compute 的 filmOn）。
-  function isLit() {
-    if (separate()) return true;
-    return !standUp() && stand.p <= 0;
-  }
+  function isLit() { return !standUp() && stand.p <= 0; }
 
   // 現在是不是用立體畫面顯示。
   function in3d() { return state.stageMode === '3d' && !!h3; }
@@ -425,19 +380,8 @@
     if (face === 'stand' && !canStand()) return;
     state.panelFace = face;
     var instant = !animate || !started || reducedMotion();
-    if (separate()) {
-      if (face === 'stand') {
-        stand.ret = false;
-        if (swap.pending) swap.endIn = 0;                  // 正在換圖：換好以後不用插回去，直接立起來
-        if (instant) { if (swap.pending) cardImg = state.img; swap.active = swap.pending = false; state.cardIn = 0; stand.p = 1; dirty.raster = true; }
-      } else if (instant) {
-        swap.active = swap.pending = false; stand.p = 0; stand.ret = false; state.cardIn = 1;
-      } else {
-        stand.ret = true;                                  // 躺平以後插回卡槽
-      }
-    } else if (instant) {
-      stand.p = face === 'stand' ? 1 : 0;
-    }
+    stand.ret = false;
+    if (instant) stand.p = face === 'stand' ? 1 : 0;
     stand.t = now();
     mark('sample');
   }
@@ -448,11 +392,6 @@
     stand.t = t;
     if (standUp()) {
       if (stand.p >= 1) return false;
-      if (separate() && (state.cardIn > 0 || swap.active || swap.pending)) {
-        // 卡片要整張抽出卡槽才立得起來：先等它滑出來（沒在滑、或正往裡面滑，就叫它往外滑）
-        if (!swap.pending && !(swap.active && swap.to === 0)) slideCard(0);
-        return true;
-      }
       stand.p = Math.min(1, stand.p + dt / FLIP_MS);
       if (stand.p >= 1) dirty.ui = true;
       return stand.p < 1;
@@ -461,12 +400,6 @@
       stand.p = Math.max(0, stand.p - dt / FLIP_MS);
       if (stand.p > 0) return true;
       dirty.ui = true;                                     // 躺回定位了
-    }
-    if (stand.ret) {
-      stand.ret = false;
-      if (separate() && cardImg !== 'none' && state.cardIn < 1) { slideCard(1); dirty.sample = true; }
-      dirty.ui = true;
-      return true;
     }
     return false;
   }
@@ -583,8 +516,8 @@
       cache.quick = moving && (quick || n <= FINE_N);
       // 每一圈（依入射角分）各存一份：直接看端面時要用。光纖不多的時候追兩倍的光線。
       P.sampleStackRings({
-        fibers: cache.fibers, a: a, na: state.na, mode: separate() ? 'separate' : 'screen',
-        film: film, light: separate() ? lightRect() : null, block: blockNow(),
+        fibers: cache.fibers, a: a, na: state.na, mode: separate() && lit ? 'separate' : 'screen',
+        film: film, light: separate() && lit ? lightRect() : null, block: blockNow(),
         ambientIn: cache.levels.ambientIn, samples: quick ? SAMPLES / 4 : SAMPLES,
         rays: quick ? undefined : (fine ? 2 * P.CONST.rays : P.CONST.rays),
         out: cache.input, ringsOut: cache.rings
@@ -1325,22 +1258,22 @@
       attr(id, 'title', can ? '' : '卡槽是空的，沒有圖片可以立');
     });
     text('hint-panelFace', !can ? '卡槽是空的，沒有圖片可以立起來。'
-      : (sep ? (up ? '圖片從卡槽抽出來，立在板子左邊，正面朝著你。卡槽是空的，光源直接照到光纖。按「蓋回去」，它會躺下、插回卡槽。'
-          : '把圖片抽出卡槽、立起來，正面朝著你，看看這張圖長什麼樣子。')
+      : (sep ? (up ? '燈箱整個從後面的轉軸掀起來了，圖片朝著你，後面是光源。它沒有蓋在光纖上，B 板不會亮出圖。按「蓋回去」才會亮。'
+          : '把燈箱（光源連同卡槽裡的圖片）像開筆電一樣從後面掀起來，圖片朝著你，看看這張圖長什麼樣子。')
         : (up ? '螢幕立起來了，正面朝著你。它沒有蓋在光纖上，B 板不會亮出圖。按「蓋回去」才會亮。'
           : '把螢幕立起來，正面朝著你，看看這張圖長什麼樣子。蓋回去，光纖才收得到螢幕的光。')));
     text('head-a', sep ? '從光纖這邊往上看' : (up ? '螢幕立起來了' : '螢幕朝下蓋著'));
     attr('canvasA', 'aria-label', sep
-      ? (up ? 'A 板：圖片立起來了，卡槽是空的。畫的是光源的範圍和擋光片，左下角是圖片的正面'
+      ? (up ? 'A 板：燈箱掀起來了，沒有蓋在光纖上。左下角是圖片的正面'
         : 'A 板：從光纖這邊往上看到的圖片（插在卡槽裡）、光源的範圍和擋光片')
       : (up ? 'A 板：螢幕立起來了，沒有蓋在光纖上。左下角是螢幕的正面'
         : 'A 板：螢幕朝下蓋在光纖板上，畫的是光纖看到的螢幕'));
     text('cut-desc', sep
-      ? '照實際比例畫出相鄰幾根光纖和' + (film && !up ? '卡槽裡的圖片' : '空的卡槽') + '。光源' + (bOn ? '和擋光片' : '') + '離得遠，畫在最上面，高度是示意。下面是另一端射出的光。'
+      ? (up ? '照實際比例畫出相鄰幾根光纖。燈箱掀起來了，沒有蓋在光纖上，光纖只收到房間的光。下面是另一端射出的光。' : '照實際比例畫出相鄰幾根光纖和' + (film ? '卡槽裡的圖片' : '空的卡槽') + '。光源' + (bOn ? '和擋光片' : '') + '離得遠，畫在最上面，高度是示意。下面是另一端射出的光。')
       : (up ? '照實際比例畫出相鄰幾根光纖。螢幕立起來了，沒有蓋在光纖上，收光的圓錐裡只有房間的光。下面是另一端射出的光。'
         : '照實際比例畫出相鄰幾根光纖。上面是朝下蓋著的螢幕和每根光纖的收光範圍，下面是另一端射出的光。'));
     text('tagline', sep ? '光源照過圖片，進到 A 板的光纖，看 B 板會亮出什麼。' : '把螢幕朝下蓋在 A 板上，看光纖會在 B 板亮出什麼。');
-    text('hint-3d', up ? (sep ? '圖片立起來了。按「蓋回去」，它會躺下、插回卡槽' : '螢幕立起來了。按「蓋回去」，才能再拖它')
+    text('hint-3d', up ? (sep ? '燈箱掀起來了。按「蓋回去」，才能再拖它' : '螢幕立起來了。按「蓋回去」，才能再拖它')
       : (sep
         ? (film ? '抓著圖片左右拖，可以抽出、插入；從側面看可以拉高拉低' : (bOn ? '抓著光源或擋光片拖拖看：從側面看可以拉高拉低' : '抓著光源拖拖看：從側面看可以拉高拉低'))
         : '抓著螢幕拖拖看：從側面看可以拉高拉低'));
@@ -1377,17 +1310,12 @@
     var btns = el.imgSel.querySelectorAll('button');
     for (var i = 0; i < btns.length; i++) btns[i].setAttribute('aria-pressed', btns[i].getAttribute('data-img') === state.img ? 'true' : 'false');
 
-    // 情境按鈕
-    Object.keys(PRESETS).forEach(function (name) {
-      $('preset-' + name).setAttribute('aria-pressed', matchesPreset(name) ? 'true' : 'false');
-    });
-
     // A 板標題下面那一行
     var noteA;
     if (sep) {
       var things = (film ? '圖片、' : '') + '光源' + (bOn ? '、擋光片' : '');
       if (touchMove) noteA = '用手指拖' + things + '。拖完再按一次「移動東西」，才能捲頁面。';
-      else noteA = (up ? '圖片立起來了，卡槽是空的。左下角是它的正面。'
+      else noteA = (up ? '燈箱掀起來了，沒有蓋在光纖上，光纖只收到房間的光。左下角是圖片的正面。'
         : (film ? (state.cardIn <= 0 ? '圖片抽出來了，在板子左邊外面。' : '這是光纖往上看到的圖片，插在卡槽裡，只能左右滑。') : '卡槽是空的，沒有圖片。')) +
         '虛線框是光源' + (bOn ? '，深色的是擋光片' : '') + '。' + (hasTouch ? '手指要拖，先按「移動東西」。' : '都可以拖。');
     } else if (up) noteA = '螢幕立起來了，沒有蓋在光纖上，光纖只收到房間的光。左下角是它的正面。';
@@ -1531,7 +1459,7 @@
     var sep = separate(), film = hasFilm(), bOn = !!blockNow();
     // 光纖現在看不看得到圖片：卡槽是空的，或卡片整張抽出來了，B 板上就只有光
     var cardOut = sep && film && state.cardIn <= 0, cardPart = sep && film && state.cardIn > 0 && state.cardIn < 1;
-    var upNow = standUp(), cardUp = sep && upNow;        // 圖立起來了；cardUp：分開模式，卡片立在板子左邊（卡槽是空的）
+    var upNow = standUp(), cardUp = false;              // 圖立起來了（分開模式是整個燈箱掀起來，卡片還在卡槽裡）
     var OUT = cardUp ? '圖片立起來了' : '圖片抽出來了';
     var noImg = shownImg() === 'none' || cardOut;
     var PIC = sep ? '圖片' : '螢幕', SRC = sep ? '光源' : '螢幕';
@@ -1590,11 +1518,11 @@
     text('how-fk', pct(st.lightFillCorner));
 
     // B 板標題下面那一行：畫面有沒有調亮、現在大概多亮。
-    var noteB, faceUp = upNow && !sep;                  // 螢幕立起來了：它的光沒有進光纖
+    var noteB, faceUp = upNow;                          // 螢幕（或燈箱）立起來了：它的光沒有進光纖
     if (compare) {
       noteB = state.mapMode === 'mirror' ? '原圖，照這個接法左右相反。' : '原圖。放開就回到模擬的畫面。';
     } else if (faceUp) {
-      noteB = '螢幕立起來了，它的光沒有進光纖，這裡不會亮出圖。';
+      noteB = (sep ? '燈箱掀起來了' : '螢幕立起來了') + '，它的光沒有進光纖，這裡不會亮出圖。';
       if (e > 1.05) noteB += '畫面已調亮 ' + eText + ' 倍，看到的是房間的光。';
     } else if (e > 1.05) {
       noteB = '畫面已調亮 ' + eText + ' 倍，實際暗很多。';
@@ -1612,10 +1540,8 @@
     var faceRow = $('row-face');
     if (faceRow && faceRow.hidden !== !upNow) faceRow.hidden = !upNow;
     if (upNow) {
-      text('lab-face', sep ? '圖片立起來了' : '螢幕立起來了');
-      text('msg-face', sep
-        ? '它從卡槽抽出來，立在板子左邊，正面朝著你，沒有蓋在光纖上。卡槽是空的，B 板上沒有圖。按「蓋回去」會插回卡槽。'
-        : '它立在原地，正面朝著你，沒有蓋在光纖上。光纖只收到房間的光，B 板不會亮出圖' + (state.ambient > 0 ? '' : '（房間是暗的，全黑）') +
+      text('lab-face', sep ? '燈箱掀起來了' : '螢幕立起來了');
+      text('msg-face', (sep ? '光源連同卡槽裡的圖片從後面的轉軸掀起來，圖片朝著你，沒有蓋在光纖上。' : '它立在原地，正面朝著你，沒有蓋在光纖上。') + '光纖只收到房間的光，B 板不會亮出圖' + (state.ambient > 0 ? '' : '（房間是暗的，全黑）') +
           '。按「蓋回去」才會亮。下面講的是蓋回去之後的情況。');
     }
 
@@ -1900,43 +1826,6 @@
     keepScroll(verdictBox, verdictH);
   }
 
-  // ---------------------------------------------------------------- 情境
-
-  function presetState(name) {
-    var d = defaults(), over = PRESETS[name], out = {};
-    PRESET_KEYS.forEach(function (k) { out[k] = d[k]; });
-    Object.keys(over).forEach(function (k) { out[k] = over[k]; });
-    return out;
-  }
-
-  function applyPreset(name) {
-    var ps = presetState(name);
-    // 影子實驗要的是沒有圖片；之後按別的情境，把原本那張圖換回來
-    if (name === 'shadow') {
-      if (state.img !== 'none') { imgBefore = state.img; state.img = 'none'; uploadSeq++; }
-    } else if (state.img === 'none' && imgBefore && getSource(imgBefore)) {
-      state.img = imgBefore; imgBefore = '';
-    }
-    PRESET_KEYS.forEach(function (k) { state[k] = ps[k]; });
-    // 情境按鈕不播換圖的動畫：卡片直接插到底（影子實驗是空的卡槽）
-    state.cardIn = 1; cardImg = state.img; swap.active = swap.pending = false;
-    stand.p = 0; stand.ret = false;                      // 情境一律從蓋著開始
-    resetView();
-    syncTouch();
-    markAll();
-  }
-
-  function matchesPreset(name) {
-    var ps = presetState(name);
-    if ((name === 'shadow') !== (state.img === 'none')) return false;
-    if (state.img !== 'none' && separate() && !cardWanted()) return false;        // 圖片抽出來了，就不是那個情境
-    for (var i = 0; i < PRESET_KEYS.length; i++) {
-      var k = PRESET_KEYS[i], want = ps[k];
-      if (typeof want === 'number' ? Math.abs(state[k] - want) > 1e-6 : state[k] !== want) return false;
-    }
-    return true;
-  }
-
   function markAll() {
     mark('layout', 'kin', 'kout', 'raster', 'sample', 'map', 'trans', 'out', 'eye');
   }
@@ -2027,7 +1916,7 @@
 
   function selectImage(id) {
     if (!getSource(id)) return;
-    if (id !== 'none') { imgBefore = ''; lastImg = id; }
+    if (id !== 'none') lastImg = id;
     // 同一張又按一次：內容沒變（上傳新的檔案除外），卡片也好好插著，就不用抽換
     var same = id === state.img && id === cardImg && id !== 'upload' && !swap.pending;
     state.img = id;
@@ -2277,11 +2166,6 @@
     $('reseed').addEventListener('click', function () {
       state.seed = (Math.imul(state.seed | 0, 1664525) + 1013904223) >>> 0;
       mark('map');
-    });
-
-    // 情境
-    Object.keys(PRESETS).forEach(function (name) {
-      $('preset-' + name).addEventListener('click', function () { applyPreset(name); });
     });
 
     // 視角
