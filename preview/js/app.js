@@ -5,8 +5,13 @@
  * 下一個畫格（requestAnimationFrame）一次算完、重畫：
  *   排列 → 收光核 → 面板點陣 → 取樣 → 接線 → 輸出顏色 → 眼睛方向 → 讀數 → 三張畫布
  *
- * 發光面板有兩面（state.panelFace）：'down' 是翻過去蓋在 A 板上（光纖收得到螢幕的光），
- * 'up' 是正面朝上（看得到圖，但朝著光纖的是背面，面板範圍裡沒有光）。切換時 A 板有翻面的動畫。
+ * A 板上方的東西有兩種擺法（state.lightMode，SPEC-3D 第 9 節）：
+ *   'separate'（預設）：光源、圖片、擋光片是三個分開的東西。光源是一塊朝下照的燈板，在圖片上方 lightDist；
+ *     圖片是一張透明片（可以選「沒有圖片」），離光纖端面 gap；擋光片（blockOn）是一片不透光的薄片，離光纖端面 blockH。
+ *     三樣都可以抓著拖。panelW／H／Cx／Cy、gap、fit、pixelate 指的是圖片；panelNits 是光源的亮度。
+ *   'screen'：光源和圖片合在一起，就是原本的發光面板（手機螢幕）。它有兩面（state.panelFace）：
+ *     'down' 是翻過去蓋在 A 板上（光纖收得到螢幕的光），'up' 是正面朝上（看得到圖，但朝著光纖的是背面，面板範圍裡沒有光）。
+ *     切換時 A 板有翻面的動畫。擋光片要放在螢幕和光纖之間才有作用。
  *
  * 實驗區有兩種顯示（state.stageMode）：'3d' 是可以轉動的立體畫面（FOP.scene3d，預設），'2d' 是兩塊板子的平面圖。
  * 立體畫面不自己算物理：這裡把算好的排列、接線、面板點陣、每根的輸出顏色和畫好的 B 板正面交給它（sync3d）。
@@ -40,10 +45,19 @@
     boardColor: ['black', 'wood', 'white'],
     exposure: ['real', 'auto'],
     panelFace: ['down', 'up'],
-    stageMode: ['3d', '2d']
+    stageMode: ['3d', '2d'],
+    lightMode: ['separate', 'screen'],
+    blockShape: ['disc', 'square', 'bar']
   };
   var VIEWS = ['overview', 'boardA', 'side', 'boardB', 'back'];   // 立體畫面的五個預設視角
-  var GAP_MAX = 100;                                       // 面板最遠可以離光纖端面多遠（mm）
+  var GAP_MAX = 100;                                       // 圖片（或螢幕）最遠可以離光纖端面多遠（mm）
+  var LIGHT_MAX = 300;                                     // 光源最遠可以離圖片多遠（mm）
+  var BLOCK_MIN = 5, BLOCK_MAX = 200;                      // 擋光片的大小範圍（mm）
+  var KEEP = 5;                                            // 東西可以拖出板子，但至少留這麼多在板子上（mm）
+  var MODE_HINTS = {
+    separate: '光源在上面往下照，圖片是一張透明片。兩樣可以各自移動，中間還可以放擋光片。',
+    screen: '光源和圖片是同一塊，像手機螢幕：整塊螢幕自己發光，翻面蓋在 A 板上。'
+  };
   // 面板朝哪一面的說明。
   var FACE_HINTS = {
     down: '發光的那一面朝下，蓋在 A 板上，光纖收得到螢幕的光。',
@@ -67,6 +81,8 @@
       fiberD: 2, na: 0.5, fiberLen: 0.5, margin: 10,
       img: 'scene8', panelPreset: 'a4', panelW: 210, panelH: 297, panelCx: 105, panelCy: 148.5,
       fit: 'cover', pixelate: 0, gap: 1, panelNits: 400, xray: true, panelFace: 'down',
+      lightMode: 'separate', lightDist: 150, lightW: 210, lightH: 297, lightCx: 105, lightCy: 148.5,
+      blockOn: false, blockShape: 'disc', blockSize: 60, blockCx: 105, blockCy: 148.5, blockH: 40,
       mapMode: 'same', diffuser: false, diffDist: 5, eyeDist: 50, ambient: 100,
       boardColor: 'black', exposure: 'real',
       miswire: 0, dead: 0, seed: 20261230,
@@ -75,17 +91,23 @@
     };
   }
 
-  // 情境按鈕會整組重設的參數：光纖板、面板的大小位置與距離、面板朝哪一面（一律蓋上）、另一端怎麼看、組裝誤差。
+  // 情境按鈕會整組重設的參數：光纖板、光源與圖片的擺法（一律分開）、大小位置與距離、擋光片、另一端怎麼看、組裝誤差。
   // 使用者自己挑的顯示方式不動：圖片、圖片怎麼放、圖片格數、要不要畫出光纖、畫面亮度、亂數種子。
+  // 例外是「影子實驗」：它要的是沒有圖片，所以會把圖片換成「沒有圖片」；之後按別的情境，再換回原本那張。
   var PRESET_KEYS = ['orient', 'wantCols', 'wantRows', 'lockSquare', 'layout', 'fiberD', 'na', 'fiberLen', 'margin',
     'panelPreset', 'panelW', 'panelH', 'panelCx', 'panelCy', 'gap', 'panelNits', 'panelFace',
+    'lightMode', 'lightDist', 'lightW', 'lightH', 'lightCx', 'lightCy',
+    'blockOn', 'blockShape', 'blockSize', 'blockCx', 'blockCy', 'blockH',
     'mapMode', 'diffuser', 'diffDist', 'eyeDist', 'ambient', 'boardColor', 'miswire', 'dead'];
   var PRESETS = {
     'default': {},
     full: { fiberD: 1, layout: 'stagger', wantCols: 9999, wantRows: 9999 },
     sparse: { wantCols: 12, wantRows: 17, fiberD: 3 },
-    scramble: { miswire: 100 }
+    scramble: { miswire: 100 },
+    // 沒有圖片、光源在 150 mm 高（沒有圖片時 gap 沒有東西，設 0，光源離光纖就剛好是 150）、直徑 60 mm 的圓片在 40 mm 高
+    shadow: { gap: 0, blockOn: true }
   };
+  var imgBefore = '';                   // 按「影子實驗」之前用的是哪張圖
 
   // ---------------------------------------------------------------- 狀態與快取
 
@@ -98,7 +120,8 @@
     levels: null, input: null, src: null, trans: null, output: null, eye: null, stats: null,
     clampedCols: false, clampedRows: false,
     lit: true,                          // 螢幕的光現在進不進得了光纖（面板蓋著才有）
-    rev: 0                              // B 板亮度的版本號：輸出顏色、眼睛、描圖紙的核、環境光一變就加一
+    rev: 0,                             // B 板亮度的版本號：輸出顏色、眼睛、描圖紙的核、環境光一變就加一
+    inRev: 0                            // 每根光纖收到的光（input）的版本號
   };
   var dirty = { layout: true, kin: true, kout: true, raster: true, sample: true, map: true, trans: true, out: true, eye: true, draw: true, ui: true };
   var sources = {};                     // 圖片 id → 來源畫布
@@ -118,7 +141,7 @@
     eye: null,                          // 鏡頭在 B 板座標的位置 { ex, ey, ez }
     board: null,                        // B 板正面的離屏畫布（畫好當貼圖）
     keys: {},                           // 上次交給場景的內容（沒變就不重送）
-    rasterRef: null, rasterVer: 0, texVer: 0,
+    rasterRef: null, rasterVer: 0, texVer: 0, inRev: -1,
     view: 'overview',                   // 現在是哪個預設視角；使用者自己轉過鏡頭就是 ''
     dragging: false,                    // 正在立體畫面裡拖面板
     hintDone: false,                    // 「抓著面板拖拖看」的提示收掉了沒
@@ -144,7 +167,7 @@
       if (RADIOS[k] && RADIOS[k].indexOf(v) < 0) return;
       s[k] = v;
     });
-    if (s.img === 'upload' || !builtin(s.img)) s.img = 'scene8';     // 上傳的圖片不保存
+    if (s.img === 'upload' || (s.img !== 'none' && !builtin(s.img))) s.img = 'scene8';     // 上傳的圖片不保存
     if (!PANELS[s.panelPreset]) s.panelPreset = 'custom';
     // 舊的資料只有 cols、rows：當成使用者想要的根數。
     if (typeof saved.wantCols !== 'number' && typeof saved.cols === 'number') s.wantCols = s.cols;
@@ -160,6 +183,12 @@
     if (PIX.indexOf(s.pixelate) < 0) s.pixelate = 0;
     s.gap = clamp(Math.round(s.gap * 10) / 10, 0, GAP_MAX);
     s.panelNits = clamp(s.panelNits, 100, 1000);
+    s.lightDist = clamp(Math.round(s.lightDist), 0, LIGHT_MAX);
+    s.lightW = clamp(s.lightW, 20, 400);
+    s.lightH = clamp(s.lightH, 20, 400);
+    s.blockSize = clamp(Math.round(s.blockSize), BLOCK_MIN, BLOCK_MAX);
+    s.blockH = clamp(Math.round(s.blockH * 2) / 2, 0, GAP_MAX + LIGHT_MAX);
+    if (s.lightMode !== 'screen') s.panelFace = 'down';             // 翻面只有螢幕才有
     s.diffDist = clamp(s.diffDist, 0, 30);
     s.eyeDist = clamp(s.eyeDist, 10, 300);
     s.ambient = clamp(s.ambient, 0, 1000);
@@ -174,13 +203,46 @@
   }
 
   // 圖片來源畫布：內建的第一次用到才畫。風景照要算將近一秒，平常由 buildThumbs 在背景分段先算好。
+  // 'none'（沒有圖片）給一張全白的小圖：分開模式不會用到它（沒有透明片），螢幕模式就是一塊全白的螢幕。
   function getSource(id) {
     if (!sources[id]) {
+      if (id === 'none') {
+        var cv = doc.createElement('canvas');
+        cv.width = cv.height = 4;
+        var g = cv.getContext('2d');
+        g.fillStyle = '#fff';
+        g.fillRect(0, 0, 4, 4);
+        sources.none = cv;
+        return cv;
+      }
       var b = builtin(id);
       if (!b) return null;
       sources[id] = b.make();
     }
     return sources[id];
+  }
+
+  // ---------------------------------------------------------------- 光源、圖片、擋光片
+
+  function separate() { return state.lightMode !== 'screen'; }
+  // 有沒有圖片這個東西：分開模式選了「沒有圖片」就沒有透明片；螢幕模式一定有螢幕（沒有圖片就是全白的螢幕）。
+  function hasFilm() { return !separate() || state.img !== 'none'; }
+  // 光源離光纖端面多高（mm）。螢幕模式的光源就是螢幕。
+  function lightTop() { return separate() ? state.gap + state.lightDist : state.gap; }
+  // 擋光片現在離光纖端面多高：不能比光源高。state.blockH 留著使用者想要的高度，光源拉高以後它會回到那裡。
+  function blockHNow() { return clamp(state.blockH, 0, lightTop()); }
+  function lightRect() {
+    if (!separate()) return { x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH, hs: state.gap };
+    return { x: state.lightCx - state.lightW / 2, y: state.lightCy - state.lightH / 2, w: state.lightW, h: state.lightH, hs: lightTop() };
+  }
+  function blockNow() {
+    if (!state.blockOn) return null;
+    return { shape: state.blockShape, cx: state.blockCx, cy: state.blockCy, size: state.blockSize, h: blockHNow() };
+  }
+  // 擋光片的半寬、半高（mm）：長條的短邊是長邊的 1/5。
+  function blockHalf() {
+    var hw = state.blockSize / 2;
+    return { hw: hw, hh: state.blockShape === 'bar' ? state.blockSize / 10 : hw };
   }
 
   // ---------------------------------------------------------------- 重算
@@ -199,6 +261,7 @@
 
   // 螢幕的光現在進不進得了光纖：面板蓋著才有。翻面蓋上去時，要等面板落到板子上。
   function isLit() {
+    if (separate()) return true;                       // 光源和圖片分開時沒有翻面這回事
     if (state.panelFace !== 'down') return false;
     if (flip.active && flip.to === 'down' && !flip.landed) return false;
     // 立體畫面的翻面要整段做完面板才落定（平面圖在 FLIP_TURN 就算落地）：它還在半空中就還沒有光。
@@ -216,6 +279,7 @@
   // 把面板翻成 face 那一面（'up' 正面朝上、'down' 蓋上去）。animate：要不要動畫。
   // 翻到一半又按一次：從現在的角度往回翻。
   function setFace(face, animate) {
+    if (separate()) return;                            // 只有螢幕可以翻面
     if (RADIOS.panelFace.indexOf(face) < 0 || state.panelFace === face) return;
     state.panelFace = face;
     if (!animate || !started || reducedMotion()) {
@@ -299,6 +363,7 @@
 
   function compute() {
     var a = P.CONST.coreRatio * state.fiberD / 2;
+    if (separate() && state.panelFace !== 'down') { state.panelFace = 'down'; flip.active = false; }
     if (dirty.layout) {
       doLayout();
       dirty.sample = dirty.map = dirty.eye = true;
@@ -320,7 +385,7 @@
       var src = getSource(state.img);
       if (!src) { state.img = 'scene8'; src = getSource('scene8'); }
       var b = builtin(state.img);
-      cache.kind = b ? b.kind : 'photo';
+      cache.kind = b ? b.kind : (state.img === 'none' ? 'none' : 'photo');
       cache.raster = IM.rasterize(src, { panelW: state.panelW, panelH: state.panelH, fit: state.fit, pixelate: state.pixelate });
       cache.mips = P.buildMips(cache.raster);
       dirty.sample = true;
@@ -336,13 +401,19 @@
       cache.levels = P.ambientLevels({ ambient: state.ambient, panelNits: state.panelNits, boardColor: state.boardColor, holeFill: holeFill });
       cache.rev++;
       if (!cache.input || cache.input.length !== n * 3) cache.input = new Float32Array(n * 3);
-      // 面板蓋著：光纖看到螢幕。正面朝上：面板那塊範圍是不發光的背面（輸入 0），範圍外照樣看到房間的光。
-      // 正面朝上時面板躺在板子上，用距離 0 的核；翻面蓋上去、還沒落定的那一小段時間，背面還在半空中，照原本的距離算。
-      P.samplePanel({
-        fibers: cache.fibers, kernel: state.panelFace === 'up' ? cache.kflat : cache.kin,
-        panel: { x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH, mips: lit ? cache.mips : BACK },
+      // 從每根光纖往上追光線（physics.sampleStack）：先看有沒有被擋光片擋住，再穿過圖片，最後看有沒有打到光源。
+      // 螢幕模式：光源就是圖片那一塊。面板蓋著時光纖看到螢幕；正面朝上時那塊範圍是不發光的背面（輸入 0），範圍外照樣看到房間的光。
+      // 正面朝上時面板躺在板子上（距離 0）；翻面蓋上去、還沒落定的那一小段時間，背面還在半空中，照原本的距離算。
+      var film = hasFilm() ? {
+        x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH,
+        mips: lit ? cache.mips : BACK, gap: state.panelFace === 'up' ? 0 : state.gap
+      } : null;
+      P.sampleStack({
+        fibers: cache.fibers, a: a, na: state.na, mode: separate() ? 'separate' : 'screen',
+        film: film, light: separate() ? lightRect() : null, block: blockNow(),
         ambientIn: cache.levels.ambientIn, samples: SAMPLES, out: cache.input
       });
+      cache.inRev++;
       dirty.out = true;
       dirty.sample = false;
     }
@@ -377,7 +448,9 @@
     cache.stats = P.stats({
       W: cache.size.W, H: cache.size.H, margin: state.margin, cols: state.cols, rows: state.rows, layout: state.layout,
       d: state.fiberD, na: state.na, gap: state.gap, lengthM: state.fiberLen, diffDist: state.diffDist,
-      eyeDist: eyeMm(), panelNits: state.panelNits, ambient: state.ambient, boardColor: state.boardColor
+      eyeDist: eyeMm(), panelNits: state.panelNits, ambient: state.ambient, boardColor: state.boardColor,
+      lightMode: state.lightMode, lightDist: state.lightDist, lightW: state.lightW, lightH: state.lightH, lightCx: state.lightCx, lightCy: state.lightCy,
+      panelW: state.panelW, panelH: state.panelH, panelCx: state.panelCx, panelCy: state.panelCy
     });
     clampView();
   }
@@ -390,7 +463,7 @@
 
   // ---------------------------------------------------------------- 立體實驗區
 
-  function resetKeys() { d3.keys = { layout: '', env: '', panel: '', cones: '', out: '' }; }
+  function resetKeys() { d3.keys = { layout: '', env: '', panel: '', stack: '', cones: '', out: '' }; d3.inRev = -1; }
 
   // 「抓著面板拖拖看」的提示：使用者真的拖動過一次就收掉。
   function hintDone() {
@@ -423,6 +496,31 @@
             state.gap = clamp(Math.round(g * 10) / 10, 0, GAP_MAX);
             if (d3.dragging) hintDone();
             mark('kin');
+          },
+          // 光源被拖動：位置（左上角，板子座標）或離圖片的距離
+          onLightMove: function (lx, ly) {
+            state.lightCx = lx + state.lightW / 2;
+            state.lightCy = ly + state.lightH / 2;
+            clampLight();
+            if (d3.dragging) hintDone();
+            mark('sample');
+          },
+          onLightDist: function (d) {
+            state.lightDist = clamp(Math.round(d), 0, LIGHT_MAX);
+            if (d3.dragging) hintDone();
+            mark('sample');
+          },
+          // 擋光片被拖動：中心的位置或離光纖端面的高度
+          onBlockMove: function (cx, cy) {
+            state.blockCx = cx; state.blockCy = cy;
+            clampBlock();
+            if (d3.dragging) hintDone();
+            mark('sample');
+          },
+          onBlockH: function (h) {
+            state.blockH = clamp(Math.round(h * 2) / 2, 0, lightTop());
+            if (d3.dragging) hintDone();
+            mark('sample');
           },
           onEye: function (e) {
             if (!e) return;
@@ -489,16 +587,35 @@
       });
     }
 
-    // 面板：位置、大小、朝哪一面、離光纖多遠、螢幕上的圖
+    // 圖片（或螢幕）：位置、大小、朝哪一面、離光纖多遠、上面的圖。分開模式是一張透明片，選了「沒有圖片」就藏起來。
     if (cache.raster !== d3.rasterRef) { d3.rasterRef = cache.raster; d3.rasterVer++; }
-    var pix = cache.kind === 'pixel' || state.pixelate > 0;
-    key = [px, py, state.panelW, state.panelH, state.panelFace, state.gap, d3.rasterVer, pix].join('|');
+    var pix = cache.kind === 'pixel' || state.pixelate > 0, sep = separate();
+    key = [px, py, state.panelW, state.panelH, state.panelFace, state.gap, d3.rasterVer, pix, sep, hasFilm()].join('|');
     if (key !== k.panel) {
       k.panel = key;
       h3.setPanel({
         x: px, y: py, w: state.panelW, h: state.panelH, canvas: cache.raster.canvas, pixelated: pix,
-        face: state.panelFace, animate: flip.active, gap: state.gap, texVersion: d3.rasterVer
+        face: state.panelFace, animate: flip.active, gap: state.gap, texVersion: d3.rasterVer,
+        kind: sep ? 'film' : 'screen', hidden: !hasFilm()
       });
+    }
+
+    // 光源與擋光片。擋光片給的是使用者想要的高度；它不能比光源高，場景自己會壓住（和 blockHNow 同一條規則）。
+    key = [sep, state.lightCx, state.lightCy, state.lightW, state.lightH, state.lightDist,
+      state.blockOn, state.blockShape, state.blockSize, state.blockCx, state.blockCy, state.blockH].join('|');
+    if (key !== k.stack) {
+      k.stack = key;
+      h3.setStack({
+        mode: sep ? 'separate' : 'screen',
+        light: sep ? { x: state.lightCx - state.lightW / 2, y: state.lightCy - state.lightH / 2, w: state.lightW, h: state.lightH, dist: state.lightDist } : null,
+        block: state.blockOn ? { shape: state.blockShape, size: state.blockSize, cx: state.blockCx, cy: state.blockCy, h: state.blockH } : null
+      });
+    }
+
+    // A 板上表面的光纖端面：照每根實際收到的光上色（擋光片的影子、板子邊緣變暗，在 A 板上直接看得到）
+    if (d3.inRev !== cache.inRev) {
+      d3.inRev = cache.inRev;
+      h3.setInput({ colors: cache.input, version: cache.inRev });
     }
 
     // 收光光錐（和平面圖的「畫出收光範圍」同一個開關）
@@ -527,7 +644,7 @@
     // 左下角多加的說明：B 板現在是不是調亮過、是不是貼著原圖
     var notes = [], e = lastOut ? lastOut.exposure : 1;
     if (compare) {
-      notes.push(state.mapMode === 'mirror' ? 'B 板現在貼的是面板上的原圖（照這個接法，左右相反）。' : 'B 板現在貼的是面板上的原圖，放開就回到模擬的畫面。');
+      notes.push(state.mapMode === 'mirror' ? 'B 板現在貼的是原圖（照這個接法，左右相反）。' : 'B 板現在貼的是原圖，放開就回到模擬的畫面。');
     } else if (e > 1.05) {
       notes.push('B 板和光纖的亮度已調亮 ' + (e >= 10 ? num(e, 0) : num(e, 1)) + ' 倍，實際暗很多。');
     }
@@ -543,16 +660,21 @@
 
   function buildScene() {
     var lying = state.panelFace === 'up';       // 正面朝上：面板躺在板子上，剖面圖也照這樣畫
+    var sep = separate(), lr = lightRect();
     return {
+      // 光源、圖片、擋光片（SPEC-3D 第 9 節）。mode = 'screen' 時光源就是面板；film = false 表示沒有透明片。
+      mode: sep ? 'separate' : 'screen', film: hasFilm(),
+      light: sep ? { x: lr.x, y: lr.y, w: lr.w, h: lr.h, hs: lr.hs, dist: state.lightDist } : null,
+      block: blockNow(), hot: hot2d,
       W: cache.size.W, H: cache.size.H, margin: state.margin,
       fibers: cache.fibers, d: state.fiberD, a: cache.kin.a, na: state.na, theta: cache.kin.theta,
       kernelIn: lying ? cache.kflat : cache.kin, kernelOut: cache.kout,
       input: cache.input, output: cache.output, eye: cache.eye,
-      panel: {
+      panel: hasFilm() ? {
         x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH,
         canvas: cache.raster.canvas, pixelArt: cache.kind === 'pixel' || state.pixelate > 0,
         face: state.panelFace, flip: flip.active ? { p: flip.p, to: flip.to } : null
-      },
+      } : null,
       lit: cache.lit,
       levels: cache.levels, tau: P.CONST.diffuserTau,
       gap: lying ? 0 : state.gap, fiberLen: state.fiberLen,
@@ -645,15 +767,47 @@
   }
 
   function hitPanel(b) {
+    if (!hasFilm()) return false;
     var x = state.panelCx - state.panelW / 2, y = state.panelCy - state.panelH / 2;
     return b.x >= x && b.x <= x + state.panelW && b.y >= y && b.y <= y + state.panelH;
   }
 
-  // 面板可以超出板子，但至少留 5 mm 在板子上，免得拖不回來。
+  // 平面圖上，板子座標 b 那一點按下去會抓到哪一樣東西：'block'｜'light'｜'panel'｜''。
+  // 擋光片最小，先看它；光源通常和圖片一樣大、整個疊在一起，所以抓它的外框（虛線附近）或左上角的名牌；
+  // 再來是圖片；最後才是光源的裡面（圖片沒有蓋到的地方）。pad 是外框附近多寬算抓得到（mm）。
+  var hot2d = '';                       // 滑鼠現在指著哪一樣（平面圖畫外框時加亮）
+  function hitWhat(b, pad) {
+    var bl = blockNow();
+    if (bl) {
+      var hf = blockHalf(), dx = b.x - bl.cx, dy = b.y - bl.cy;
+      if (bl.shape === 'disc' ? dx * dx + dy * dy <= (hf.hw + pad) * (hf.hw + pad) : (Math.abs(dx) <= hf.hw + pad && Math.abs(dy) <= hf.hh + pad)) return 'block';
+    }
+    var lr = separate() ? lightRect() : null, inLight = false;
+    if (lr) {
+      inLight = b.x >= lr.x - pad && b.x <= lr.x + lr.w + pad && b.y >= lr.y - pad && b.y <= lr.y + lr.h + pad;
+      var deep = b.x >= lr.x + pad && b.x <= lr.x + lr.w - pad && b.y >= lr.y + pad && b.y <= lr.y + lr.h - pad;
+      var tag = b.x >= lr.x && b.x <= lr.x + 22 * pad && b.y >= lr.y && b.y <= lr.y + 4 * pad;      // 左上角寫著「光源」的名牌
+      if (inLight && (!deep || tag)) return 'light';
+    }
+    if (hitPanel(b)) return 'panel';
+    return inLight ? 'light' : '';
+  }
+
+  // 面板可以超出板子，但至少留 5 mm 在板子上，免得拖不回來。光源、擋光片也是同一條規則。
   function clampPanel() {
     var sz = boardWH();
-    state.panelCx = clamp(state.panelCx, 5 - state.panelW / 2, sz.W - 5 + state.panelW / 2);
-    state.panelCy = clamp(state.panelCy, 5 - state.panelH / 2, sz.H - 5 + state.panelH / 2);
+    state.panelCx = clamp(state.panelCx, KEEP - state.panelW / 2, sz.W - KEEP + state.panelW / 2);
+    state.panelCy = clamp(state.panelCy, KEEP - state.panelH / 2, sz.H - KEEP + state.panelH / 2);
+  }
+  function clampLight() {
+    var sz = boardWH();
+    state.lightCx = clamp(state.lightCx, KEEP - state.lightW / 2, sz.W - KEEP + state.lightW / 2);
+    state.lightCy = clamp(state.lightCy, KEEP - state.lightH / 2, sz.H - KEEP + state.lightH / 2);
+  }
+  function clampBlock() {
+    var sz = boardWH(), hf = blockHalf();
+    state.blockCx = clamp(state.blockCx, KEEP - hf.hw, sz.W - KEEP + hf.hw);
+    state.blockCy = clamp(state.blockCy, KEEP - hf.hh, sz.H - KEEP + hf.hh);
   }
 
   function bindCanvas(c, isA) {
@@ -667,11 +821,15 @@
       mode = null;
       if (k.length === 1) {
         var p = pts[k[0]], b = toBoard(c, p);
-        // 滑鼠和觸控筆直接拖面板；手指要先按「移動面板」。
-        if (isA && hitPanel(b) && (ptype !== 'touch' || touchMove)) {
+        // 滑鼠和觸控筆直接拖圖片、光源、擋光片；手指要先按「移動東西」。
+        var what = isA && (ptype !== 'touch' || touchMove) ? hitWhat(b, (ptype === 'touch' ? 14 : 7) * c.width / Math.max(1, c.clientWidth) / b.scale) : '';
+        if (what) {
           mode = 'panel';
-          st = { bx: b.x, by: b.y, cx: state.panelCx, cy: state.panelCy };
+          st = { bx: b.x, by: b.y, what: what,
+            cx: what === 'block' ? state.blockCx : (what === 'light' ? state.lightCx : state.panelCx),
+            cy: what === 'block' ? state.blockCy : (what === 'light' ? state.lightCy : state.panelCy) };
           dragging = true;
+          hot2d = what;
         } else {
           mode = 'pan';
           st = { x: p.x, y: p.y, cx: state.view.cx, cy: state.view.cy };
@@ -696,14 +854,24 @@
       if (mode !== 'pan' || state.view.zoom > 1 || (isA && ptype !== 'touch')) e.preventDefault();
     });
     c.addEventListener('pointermove', function (e) {
-      if (!pts[e.pointerId]) return;
+      if (!pts[e.pointerId]) {
+        // 滑鼠只是移過去：指到可以抓的東西，游標變成手、外框加亮
+        if (isA && e.pointerType === 'mouse' && !e.buttons) {
+          var hb = toBoard(c, canvasPos(c, e));
+          var hw = hitWhat(hb, 7 * c.width / Math.max(1, c.clientWidth) / hb.scale);
+          c.style.cursor = hw ? 'grab' : 'default';
+          if (hw !== hot2d) { hot2d = hw; mark(); }
+        }
+        return;
+      }
       pts[e.pointerId] = canvasPos(c, e);
       var k = ids();
       if (mode === 'panel') {
-        var b = toBoard(c, pts[k[0]]);
-        state.panelCx = st.cx + (b.x - st.bx);
-        state.panelCy = st.cy + (b.y - st.by);
-        clampPanel();
+        var b = toBoard(c, pts[k[0]]), nx = st.cx + (b.x - st.bx), ny = st.cy + (b.y - st.by);
+        if (st.what === 'block') { state.blockCx = nx; state.blockCy = ny; clampBlock(); }
+        else if (st.what === 'light') { state.lightCx = nx; state.lightCy = ny; clampLight(); }
+        else { state.panelCx = nx; state.panelCy = ny; clampPanel(); }
+        c.style.cursor = 'grabbing';
         mark('sample');
       } else if (mode === 'pan') {
         if (state.view.zoom <= 1) return;
@@ -729,7 +897,9 @@
       if (!pts[e.pointerId]) return;
       delete pts[e.pointerId];
       begin();
+      if (isA && !dragging) c.style.cursor = '';
     }
+    if (isA) c.addEventListener('pointerleave', function () { if (!dragging && hot2d) { hot2d = ''; mark(); } });
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
     c.addEventListener('lostpointercapture', end);
@@ -788,6 +958,15 @@
     set('pixelate', Math.max(0, PIX.indexOf(state.pixelate)));
     set('gap', state.gap);
     set('panelNits', state.panelNits);
+    set('lightDist', state.lightDist);
+    set('lightW', Math.round(state.lightW * 10) / 10);
+    set('lightH', Math.round(state.lightH * 10) / 10);
+    $('blockOn').checked = state.blockOn;
+    set('blockSize', state.blockSize);
+    // 擋光片最高只能到光源：滑桿的上限跟著光源的高度走
+    var bMax = Math.max(0.5, Math.round(lightTop() * 2) / 2), bh = $('blockH');
+    if (bh && bh !== skip && +bh.max !== bMax) bh.max = bMax;
+    set('blockH', Math.round(blockHNow() * 2) / 2);
     $('xray').checked = state.xray;
     $('diffuser').checked = state.diffuser;
     set('diffDist', state.diffDist);
@@ -824,6 +1003,9 @@
     text('out-pixelate', state.pixelate ? state.pixelate + ' 格' : '原圖');
     text('out-gap', num(state.gap, 1));
     text('out-panelNits', String(state.panelNits));
+    text('out-lightDist', String(state.lightDist));
+    text('out-blockSize', String(state.blockSize));
+    text('out-blockH', num(blockHNow(), 1));
     text('out-diffDist', num(state.diffDist, 1));
     text('out-eyeDist', String(state.eyeDist));
     text('out-ambient', String(state.ambient));
@@ -848,24 +1030,66 @@
       var pv = opts[q].value, pd = PANELS[pv];
       if (!pd) continue;
       var land = pv === state.panelPreset ? state.panelW > state.panelH : state.orient === 'landscape';
-      var label = PANEL_NAMES[pv] + ' ' + (land ? pd[1] + ' × ' + pd[0] + ' mm（橫放）' : pd[0] + ' × ' + pd[1] + ' mm');
+      var label = (pv === 'a4' && separate() ? 'A4' : PANEL_NAMES[pv]) + ' ' + (land ? pd[1] + ' × ' + pd[0] + ' mm（橫放）' : pd[0] + ' × ' + pd[1] + ' mm');
       if (opts[q].textContent !== label) opts[q].textContent = label;
     }
 
     // 接法的說明
     text('hint-mapMode', MAP_HINTS[state.mapMode] || '');
 
-    // 面板朝哪一面
+    // 光源和圖片分開，還是合在一起（螢幕）：有些控制項只有其中一種用得到
+    var sep = separate(), film = hasFilm(), noImg = state.img === 'none';
+    text('hint-lightMode', MODE_HINTS[state.lightMode] || '');
+    show('row-lightDist', sep); show('row-lightSize', sep); show('row-lightCenter', sep);
+    show('panelFace', !sep); show('panelFlip', !sep);
+    text('subh-light', sep ? '光源' : '螢幕');
+    text('subh-image', sep ? '圖片' : '螢幕上的圖');
+    text('lab-panelNits', sep ? '光源亮度' : '螢幕亮度');
+    text('lab-panelPreset', sep ? '圖片大小' : '螢幕大小');
+    text('lab-gap', sep ? '圖片離光纖端面多遠' : '螢幕離光纖端面多遠');
+    text('lab-lightDist', film ? '光源離圖片多遠' : '光源離光纖端面多遠');
+    text('hint-lightDist', '光源現在離光纖端面 ' + num(lightTop(), 0) + ' mm。離得越遠，板子四周收到的光越少。');
+    text('hint-gap', sep
+      ? (film ? '端面是光纖切平的那一頭。圖片離得越遠，B 板上的圖越糊。在立體畫面從側面看，可以直接抓著圖片拉高拉低。' : '現在沒有圖片，這個距離用不到。')
+      : '端面是光纖切平的那一頭。手機貼著放也有約 0.5 mm，因為螢幕上面還有一層玻璃。在立體畫面從側面看，可以直接抓著面板拉高拉低。');
+    // 沒有圖片（分開模式）：圖片的大小、位置、距離都用不到
+    var offImg = sep && noImg;
+    ['row-panelPreset', 'row-panelSize', 'row-panelAct', 'fit', 'row-pixelate', 'row-gap'].forEach(function (id) {
+      var e = $(id);
+      if (e) e.classList.toggle('is-off', offImg || (noImg && (id === 'fit' || id === 'row-pixelate')));
+    });
+    ['panelPreset', 'panelW', 'panelH', 'panelRotate', 'panelCenter', 'gap'].forEach(function (id) { if ($(id).disabled !== offImg) $(id).disabled = offImg; });
+    ['fit-cover', 'fit-contain', 'pixelate'].forEach(function (id) { if ($(id).disabled !== noImg) $(id).disabled = noImg; });
+    // 擋光片
+    var bOn = state.blockOn;
+    ['blockShape', 'row-blockSize', 'row-blockH', 'row-blockCenter'].forEach(function (id) { $(id).classList.toggle('is-off', !bOn); });
+    ['blockShape-disc', 'blockShape-square', 'blockShape-bar', 'blockSize', 'blockH', 'blockCenter'].forEach(function (id) { if ($(id).disabled !== !bOn) $(id).disabled = !bOn; });
+    var bhNow = blockHNow(), hf = blockHalf();
+    text('hint-blockOn', !bOn ? '在光源和光纖之間放一片不透光的東西，看 B 板上的影子。'
+      : (sep ? '不透光的薄片。立體畫面裡可以直接抓著它拖。' : '螢幕模式下，擋光片要放在螢幕和光纖之間才擋得到光。'));
+    text('hint-blockSize', state.blockShape === 'bar' ? '長條的長邊。短邊是長邊的五分之一，現在是 ' + num(hf.hh * 2, 0) + ' mm。'
+      : (state.blockShape === 'square' ? '方片的邊長。' : '圓片的直徑。'));
+    text('hint-blockH', !bOn ? '' : (state.blockH > lightTop() + 1e-9
+      ? '擋光片不能比' + (sep ? '光源' : '螢幕') + '高，現在被壓在 ' + num(bhNow, 1) + ' mm。'
+      : '最高只能到' + (sep ? '光源' : '螢幕') + '（' + num(lightTop(), 0) + ' mm）。離光纖越遠，影子的邊緣越糊。'));
+
+    // 面板朝哪一面（只有螢幕模式）
     var up = state.panelFace === 'up';
     text('hint-panelFace', FACE_HINTS[state.panelFace] || '');
     text('panelFlip', up ? '翻面蓋上去' : '翻回正面');
-    text('head-a', up ? '發光面板正面朝上' : '發光面板翻面蓋著');
-    attr('canvasA', 'aria-label', up
-      ? 'A 板：發光面板正面朝上放在光纖板上，看得到圖，光纖被面板的背面擋住'
-      : 'A 板：發光面板翻面蓋在光纖板上，畫的是光纖看到的螢幕');
-    text('cut-desc', up
-      ? '照實際比例畫出相鄰幾根光纖。面板現在正面朝上，朝著光纖的是不發光的背面，收光範圍裡沒有螢幕的光。下面是另一端射出的光。'
-      : '照實際比例畫出相鄰幾根光纖。上面是翻面蓋著的面板和每根光纖的收光範圍，下面是另一端射出的光。');
+    text('head-a', sep ? '從光纖這邊往上看' : (up ? '發光面板正面朝上' : '發光面板翻面蓋著'));
+    attr('canvasA', 'aria-label', sep
+      ? 'A 板：從光纖這邊往上看到的圖片、光源的範圍和擋光片'
+      : (up ? 'A 板：發光面板正面朝上放在光纖板上，看得到圖，光纖被面板的背面擋住'
+        : 'A 板：發光面板翻面蓋在光纖板上，畫的是光纖看到的螢幕'));
+    text('cut-desc', sep
+      ? '照實際比例畫出相鄰幾根光纖和' + (film ? '圖片' : '收光的圓錐') + '。光源' + (bOn ? '和擋光片' : '') + '離得遠，畫在最上面，高度是示意。下面是另一端射出的光。'
+      : (up ? '照實際比例畫出相鄰幾根光纖。面板現在正面朝上，朝著光纖的是不發光的背面，收光範圍裡沒有螢幕的光。下面是另一端射出的光。'
+        : '照實際比例畫出相鄰幾根光纖。上面是翻面蓋著的面板和每根光纖的收光範圍，下面是另一端射出的光。'));
+    text('tagline', sep ? '光源照過圖片，進到 A 板的光纖，看 B 板會亮出什麼。' : '把發光面板翻面蓋在 A 板上，看光纖會在 B 板亮出什麼。');
+    text('hint-3d', sep ? (film ? '抓著光源或圖片拖拖看：從側面看可以拉高拉低' : '抓著光源或擋光片拖拖看：從側面看可以拉高拉低') : '抓著面板拖拖看：從側面看可以拉高拉低');
+    text('panelMove', sep ? '移動東西' : '移動面板');
+    if ($('compare').disabled !== (sep && noImg)) $('compare').disabled = sep && noImg;
 
     // 描圖紙與眼睛距離互斥。立體畫面裡鏡頭就是眼睛，「眼睛離板子多遠」用不到。
     var solid = in3d();
@@ -897,7 +1121,12 @@
 
     // A 板標題下面那一行
     var noteA;
-    if (touchMove) noteA = '用手指拖面板。拖完再按一次「移動面板」，才能捲頁面。';
+    if (sep) {
+      var things = (film ? '圖片、' : '') + '光源' + (bOn ? '、擋光片' : '');
+      if (touchMove) noteA = '用手指拖' + things + '。拖完再按一次「移動東西」，才能捲頁面。';
+      else noteA = (film ? '這是光纖往上看到的圖片。' : '現在沒有圖片。') + '虛線框是光源' + (bOn ? '，深色的是擋光片' : '') + '。' +
+        (hasTouch ? '手指要拖，先按「移動東西」。' : '都可以拖。');
+    } else if (touchMove) noteA = '用手指拖面板。拖完再按一次「移動面板」，才能捲頁面。';
     else if (up) noteA = hasTouch ? '從上面看：螢幕朝上，看得到圖。光纖被面板的背面擋住。'
       : '從上面看：螢幕朝上，看得到圖。光纖被面板的背面擋住，收不到螢幕的光。';
     else noteA = hasTouch ? '光纖看到的螢幕。手指要拖面板，先按「移動面板」。'
@@ -911,6 +1140,11 @@
   function attr(id, name, v) {
     var e = $(id);
     if (e && e.getAttribute(name) !== v) e.setAttribute(name, v);
+  }
+
+  function show(id, on) {
+    var e = $(id);
+    if (e && e.hidden !== !on) e.hidden = !on;
   }
 
   // 「最多排幾根」的提示。想排的比放得下的多時，寫出想排幾根並變成警示色，調回來之前都留著。
@@ -975,6 +1209,11 @@
     var e = lastOut ? lastOut.exposure : 1;
     var verdictBox = $('verdict'), verdictH = verdictBox ? verdictBox.offsetHeight : 0;
     var eText = e >= 10 ? num(e, 0) : num(e, 1);
+    // 光源和圖片分開時，講「圖片」和「光源」；合在一起時是「面板」
+    var sep = separate(), film = hasFilm(), noImg = state.img === 'none';
+    var PIC = sep ? '圖片' : '面板', SRC = sep ? '光源' : '面板';
+    var fillC = sep ? st.lightFillCenter : 1, fillK = sep ? st.lightFillCorner : 1;
+    var dotNits = st.directNits * fillC;                // 板子中央、圖片全白處的亮點有多亮
 
     text('ro-direct', nits(st.directNits));
     text('ro-direct-pct', pct(st.directRel));
@@ -999,11 +1238,21 @@
     text('ro-board-nits', nits(st.boardNits));
     text('ro-paper-nits', nits(st.diffuserAmbientNits));
     text('ro-exposure', eText);
+    text('ro-light-hs', num(st.lightHs, st.lightHs < 10 ? 1 : 0));
+    text('ro-light-fp', num(st.lightFootprintD, st.lightFootprintD < 10 ? 1 : 0));
+    text('ro-fill-center', pct(st.lightFillCenter));
+    text('ro-fill-corner', pct(st.lightFillCorner));
+    text('lab-light-hs', sep ? '光源離光纖端面' : '螢幕離光纖端面');
+    // 說明區裡跟著現在的設定變的數字
+    text('how-hs', num(st.lightHs, 0));
+    text('how-fp', num(st.lightFootprintD, 0));
+    text('how-fc', pct(st.lightFillCenter));
+    text('how-fk', pct(st.lightFillCorner));
 
     // B 板標題下面那一行：畫面有沒有調亮、現在大概多亮。
     var noteB, faceUp = state.panelFace === 'up';
     if (compare) {
-      noteB = state.mapMode === 'mirror' ? '面板上的原圖，照這個接法左右相反。' : '面板上的原圖。放開就回到模擬的畫面。';
+      noteB = state.mapMode === 'mirror' ? '原圖，照這個接法左右相反。' : '原圖。放開就回到模擬的畫面。';
     } else if (faceUp) {
       noteB = '面板正面朝上，螢幕的光進不了光纖，這裡不會亮出圖。';
       if (e > 1.05) noteB += '畫面已調亮 ' + eText + ' 倍，看到的是房間的光。';
@@ -1011,7 +1260,9 @@
       noteB = '畫面已調亮 ' + eText + ' 倍，實際暗很多。';
       if (lastOut && lastOut.ambientShare > 0.5) noteB += '現在畫面大多是房間的光，把環境亮度調低才看得出光纖的光。';
     } else if (state.diffuser) {
-      noteB = '照實際比例。描圖紙上最亮約 ' + nits(st.spotPeakNits) + ' nits（圖片全白處）。';
+      noteB = '照實際比例。描圖紙上最亮約 ' + nits(st.spotPeakNits * fillC) + ' nits（' + (noImg ? '板子中央' : '圖片全白處') + '）。';
+    } else if (sep) {
+      noteB = '照實際比例。板子中央的亮點約 ' + nits(dotNits) + ' nits' + (noImg ? '。' : '（圖片全白處）。');
     } else {
       noteB = '照實際比例。每個亮點約 ' + nits(st.directNits) + ' nits（圖片全白處）。';
     }
@@ -1034,10 +1285,10 @@
       text('msg-face', sf);
     }
 
-    // 圖片的格子：一格的邊長（mm）。一格不到 1 mm（照片、文字）就當成沒有看得見的格子。
+    // 圖片的格子：一格的邊長（mm）。一格不到 1 mm（照片、文字）就當成沒有看得見的格子。沒有圖片也沒有格子。
     var blocks = cache.raster.blocksAcross || 1;
     var cell = state.panelW / blocks;
-    var hasCells = cell >= 1, cellText = num(cell, 1);
+    var hasCells = cell >= 1 && !noImg, cellText = num(cell, 1);
 
     // 模糊直徑：面板上的一個點，在 B 板攤成多大的一團（physics.blurDiameter）。
     // 拿它和圖片一格的邊長比（R）。門檻用棋盤格驗過（test/physics.test.js 12d）：
@@ -1059,7 +1310,7 @@
     }
     var thin = '只有比這個範圍細的線條會糊掉' + (hasCells ? '；圖片一格有 ' + cellText + ' mm，不會因此變糊。' : '。');
     if (kx === 0 && ky === 0) {
-      s1 = '每根光纖只看到面板上一小塊（直徑 ' + fp + ' mm）。洞和洞之間的畫面沒有光纖看到，細的圖案會漏掉或變成亂點。';
+      s1 = '每根光纖只看到' + PIC + '上一小塊（直徑 ' + fp + ' mm）。洞和洞之間的畫面沒有光纖看到，細的圖案會漏掉或變成亂點。';
     } else if (kx === 1 && ky === 1) {
       s1 = '每根光纖看到的範圍（直徑 ' + fp + ' mm）剛好和旁邊的接起來，不太會漏看' + (rIn > 0.5 ? '。' + sizeNote('') : '，也不太會糊。');
     } else if (kx === 2 && ky === 2) {
@@ -1069,6 +1320,9 @@
       s1 = '每根光纖看到直徑 ' + fp + ' mm 的範圍。橫向' + words[kx] + '；縱向' + words[ky] + '。';
       if (kx === 2 || ky === 2) s1 += sizeNote('重疊的方向，' + thin);
       else if (rIn > 0.5) s1 += sizeNote('');
+    }
+    if (sep && noImg) {
+      s1 = '現在沒有圖片。相鄰的光纖往上看到的幾乎是同一塊光源，所以 B 板上只有慢慢變化的明暗。';
     }
     text('msg-sampling', s1);
 
@@ -1090,13 +1344,13 @@
     var gTerm = blurIn * blurIn - st.coreD * st.coreD, hTerm = blurD * blurD - blurIn * blurIn, cTerm = st.coreD * st.coreD;
     var why;
     if (hTerm >= gTerm && hTerm >= cTerm) {
-      why = '描圖紙離端面 ' + num(state.diffDist, 1) + ' mm' + (gTerm > 0.5 * hTerm ? '、面板離端面 ' + num(state.gap, 1) + ' mm' : '');
+      why = '描圖紙離端面 ' + num(state.diffDist, 1) + ' mm' + (gTerm > 0.5 * hTerm ? '、' + PIC + '離端面 ' + num(state.gap, 1) + ' mm' : '');
     } else if (gTerm >= cTerm) {
-      why = '面板離端面 ' + num(state.gap, 1) + ' mm' + (hTerm > 0.5 * gTerm ? '、描圖紙離端面 ' + num(state.diffDist, 1) + ' mm' : '');
+      why = PIC + '離端面 ' + num(state.gap, 1) + ' mm' + (hTerm > 0.5 * gTerm ? '、描圖紙離端面 ' + num(state.diffDist, 1) + ' mm' : '');
     } else {
       why = '光纖的纖芯有 ' + num(st.coreD, 1) + ' mm 粗';
     }
-    var blob = '面板上的一個點，在 B 板會攤成直徑約 ' + num(blurD, 1) + ' mm 的一團（' + why + '）';
+    var blob = PIC + '上的一個點，在 B 板會攤成直徑約 ' + num(blurD, 1) + ' mm 的一團（' + why + '）';
     var s2;
     if (hasCells && R > 1.5) {
       s2 = blob + '，比圖片一格（' + cellText + ' mm）大很多。格子糊在一起，只看得出大塊的顏色。';
@@ -1116,9 +1370,29 @@
     } else {
       s2 = 'B 板有 ' + st.cols + ' × ' + st.rows + ' 個點。比洞距（' + pitchMax + ' mm）細的細節會消失或變成斷斷續續的點，比它粗的線條和筆畫還看得出來。';
     }
+    // 沒有圖片：B 板上只有明暗（擋光片的影子、板子四周變暗），沒有圖可以認。
+    if (noImg) {
+      var bl0 = blockNow();
+      if (sep) {
+        s2 = '沒有圖片，B 板只有明暗的差別。';
+        if (bl0) {
+          // 影子的邊緣糊多寬：一根光纖在擋光片的高度看到的範圍直徑。正下方有沒有全黑：擋光片要比這個範圍寬。
+          var edge = 2 * (st.coreD / 2 + bl0.h * Math.tan(st.thetaDeg * Math.PI / 180)), half = blockHalf().hh;
+          s2 += '擋光片在 ' + num(bl0.h, bl0.h < 10 ? 1 : 0) + ' mm 高，影子的邊緣會糊開約 ' + num(edge, edge < 10 ? 1 : 0) + ' mm' +
+            (2 * half >= edge ? '；正下方照不到光，影子中間是全黑的。' : '。擋光片比這個寬度窄，正下方還看得到一部分光源，影子中間不會全黑。');
+        } else {
+          s2 += '放一片擋光片，就看得到影子。';
+        }
+      } else {
+        s2 = '螢幕是全白的，沒有圖案，B 板每個亮點都一樣亮。' + (bl0 ? '擋光片在螢幕和光纖之間，B 板上看得到它的影子。' : '');
+      }
+    }
+    text('lab-blocks-v', noImg ? 'B 板上看到什麼' : '認不認得出圖');
     // 插錯洞、沒亮：比例高的時候，前面那句「看得清楚」就不成立了。
     var mis = state.miswire, dead = state.dead;
-    if (mis >= 60) {
+    if (noImg) {
+      if (mis > 0) s2 += '有 ' + mis + '% 的光纖插錯洞，' + (state.blockOn ? '影子會被打散。' : '沒有圖案時看不太出來。');
+    } else if (mis >= 60) {
       s2 = '有 ' + mis + '% 的光纖插錯洞，B 板的圖被打散成亂掉的色點，認不出原來的圖。';
     } else if (mis >= 15) {
       s2 = '有 ' + mis + '% 的光纖插錯洞，圖上到處是跑錯位置的色點，只看得出大概的樣子。';
@@ -1129,10 +1403,12 @@
     text('msg-blocks', s2);
 
     // 亮度。直接看比的是每個亮點；描圖紙比的是紙上最亮的地方，和紙反射房間燈光的亮度。
-    var s3, peak = st.spotPeakNits, amb = st.diffuserAmbientNits;
+    // 光源和圖片分開時，最亮的是板子中央的光纖（它們看到的光源最多）：亮度要再乘上光源填滿收光圓錐的比例。
+    var s3, peak = st.spotPeakNits * fillC, amb = st.diffuserAmbientNits;
+    var whiteAt = noImg ? '板子中央' : (sep && fillK < 0.995 ? '板子中央、圖片全白處' : '圖片全白處');
     if (state.diffuser) {
       var ratio = amb > 0 ? peak / amb : Infinity;
-      s3 = '描圖紙上最亮約 ' + nits(peak) + ' nits（圖片全白處）';
+      s3 = '描圖紙上最亮約 ' + nits(peak) + ' nits（' + whiteAt + '）';
       if (!(amb > 0.05)) {
         // 這一句只講亮度；清不清楚看上面那一句（描圖紙離得遠會糊）。
         s3 += peak >= 1 ? '。房間是暗的，亮度夠看。' : '。房間是暗的，看得到，但很暗，眼睛要先適應黑暗。';
@@ -1146,7 +1422,9 @@
         if (ratio < 3) s3 += '這是照理想霧面算的，實際的紙正面看會亮一些，先拿一張試。';
       }
     } else {
-      s3 = '直接看端面：圖片全白的地方，每個亮點約 ' + nits(st.directNits) + ' nits，是面板的 ' + pct(st.directRel) + '%。';
+      s3 = sep
+        ? '直接看端面：' + whiteAt + '的亮點約 ' + nits(dotNits) + ' nits，是光源的 ' + pct(st.directRel * fillC) + '%。'
+        : '直接看端面：圖片全白的地方，每個亮點約 ' + nits(st.directNits) + ' nits，是面板的 ' + pct(st.directRel) + '%。';
       if (solid) {
         // 立體畫面：照鏡頭現在的位置，數有多少亮點因為視線太斜而變暗。
         if (behind) {
@@ -1166,13 +1444,31 @@
         }
       }
       // 房間很亮、板子顏色又淺時，板面自己就很亮，亮點和板面的差距會變小。
-      if (st.boardNits > 0.1 * st.directNits) {
+      if (st.boardNits > 0.1 * dotNits) {
         s3 += '板面被房間的光照到約 ' + nits(st.boardNits) + ' nits，亮點和板面的差距變小，' +
           (state.boardColor === 'black' ? '關燈會比較清楚。' : '換黑色的板子或關燈會比較清楚。');
       }
       s3 += '蓋上描圖紙的話，紙上最亮只剩約 ' + nits(peak) + ' nits。';
     }
     text('msg-brightness', s3);
+
+    // 光源照得均不均勻（只有光源和圖片分開時）：光源有沒有填滿每根光纖的收光圓錐
+    show('row-light', sep);
+    attr('verdict', 'data-cols', sep ? '4' : '3');
+    if (sep) {
+      var hsT = num(st.lightHs, st.lightHs < 10 ? 1 : 0), fpT = num(st.lightFootprintD, st.lightFootprintD < 10 ? 1 : 0);
+      var s4 = '光源在 ' + hsT + ' mm 高，每根光纖往上看到直徑 ' + fpT + ' mm 的範圍。';
+      if (st.lightFillCenter < 0.02 && st.lightFillCornerMax < 0.02) {
+        s4 += '光源沒有在板子上方，光纖幾乎收不到它的光，B 板只剩房間的光。';
+      } else if (st.lightFillCorner >= 0.995 && st.lightFillCenter >= 0.995) {
+        s4 += '整塊板子的光纖看到的全是光源，B 板的亮度是均勻的。';
+      } else if (st.lightFillCenter >= 0.995) {
+        s4 += '板子中央的光纖看到的全是光源，角落的只看到 ' + pct(st.lightFillCorner) + '%，所以 B 板四周比較暗。';
+      } else {
+        s4 += '連板子中央的光纖也只有 ' + pct(st.lightFillCenter) + '% 看到光源，角落 ' + pct(st.lightFillCorner) + '%。整塊 B 板變暗，四周更暗；把光源拉近或換大一點會比較亮。';
+      }
+      text('msg-light', s4);
+    }
     keepScroll(verdictBox, verdictH);
   }
 
@@ -1187,6 +1483,12 @@
 
   function applyPreset(name) {
     var ps = presetState(name);
+    // 影子實驗要的是沒有圖片；之後按別的情境，把原本那張圖換回來
+    if (name === 'shadow') {
+      if (state.img !== 'none') { imgBefore = state.img; state.img = 'none'; uploadSeq++; }
+    } else if (state.img === 'none' && imgBefore && getSource(imgBefore)) {
+      state.img = imgBefore; imgBefore = '';
+    }
     if (ps.wantCols > 1000 || ps.wantRows > 1000) {
       // 排滿：直接算這個直徑放得下幾根。
       var sz = P.boardSize(ps.orient);
@@ -1202,6 +1504,7 @@
 
   function matchesPreset(name) {
     var ps = presetState(name), mc = cache.max;
+    if ((name === 'shadow') !== (state.img === 'none')) return false;
     for (var i = 0; i < PRESET_KEYS.length; i++) {
       var k = PRESET_KEYS[i], want = ps[k];
       if (k === 'wantCols' && want > 1000) want = mc.maxCols;
@@ -1219,6 +1522,8 @@
 
   function buildThumbs() {
     el.imgSel.textContent = '';
+    addThumb('none', '沒有圖片');
+    paintNone();
     IM.builtins.forEach(function (b) { addThumb(b.id, b.name); });
     // 縮圖分批畫：很快就畫好的先畫，一次一張。
     var quick = IM.builtins.filter(function (b) { return !b.slow || b.id === state.img; }).map(function (b) { return b.id; });
@@ -1263,7 +1568,24 @@
     return btn;
   }
 
+  // 「沒有圖片」的縮圖：一塊均勻的光，四個角畫上虛線框（表示那裡是空的）。
+  function paintNone() {
+    var btn = el.imgSel.querySelector('button[data-img="none"]');
+    if (!btn) return;
+    var cv = btn.querySelector('canvas'), g = cv.getContext('2d'), w = cv.width, h = cv.height;
+    var gr = g.createRadialGradient(w / 2, h / 2, 10, w / 2, h / 2, w * 0.62);
+    gr.addColorStop(0, '#f4f1ea'); gr.addColorStop(1, '#8b8983');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, w, h);
+    g.setLineDash([10, 8]);
+    g.lineWidth = 3;
+    g.strokeStyle = 'rgba(20,20,22,.55)';
+    g.strokeRect(14, 14, w - 28, h - 28);
+    g.setLineDash([]);
+  }
+
   function paintThumb(id) {
+    if (id === 'none') { paintNone(); return; }
     var btn = el.imgSel.querySelector('button[data-img="' + id + '"]');
     var src = getSource(id);
     if (!btn || !src) return;
@@ -1282,6 +1604,7 @@
 
   function selectImage(id) {
     if (!getSource(id)) return;
+    if (id !== 'none') imgBefore = '';
     state.img = id;
     text('msg-image', '');
     mark('raster');
@@ -1325,11 +1648,18 @@
         if (name === 'panelFace') { setFace(v, true); return; }
         state[name] = v;
         if (name === 'stageMode') { applyStageMode(); markAll(); return; }
+        if (name === 'lightMode') { state.panelFace = 'down'; flip.active = false; markAll(); return; }
+        if (name === 'blockShape') { clampBlock(); mark('sample'); return; }
         if (name === 'orient') {
           // 板子轉向：面板跟著一起轉，位置照比例換過去。
           var w = state.panelW, cx = state.panelCx;
           state.panelW = state.panelH; state.panelH = w;
           state.panelCx = state.panelCy; state.panelCy = cx;
+          // 光源、擋光片也跟著轉
+          w = state.lightW; cx = state.lightCx;
+          state.lightW = state.lightH; state.lightH = w;
+          state.lightCx = state.lightCy; state.lightCy = cx;
+          cx = state.blockCx; state.blockCx = state.blockCy; state.blockCy = cx;
           resetView();
           syncTouch();
           mark('layout', 'raster', 'sample', 'eye');
@@ -1379,6 +1709,9 @@
     range('pixelate', function (v) { state.pixelate = PIX[clamp(Math.round(v), 0, PIX.length - 1)]; mark('raster'); });
     range('gap', function (v) { state.gap = clamp(v, 0, GAP_MAX); mark('kin'); });
     range('panelNits', function (v) { state.panelNits = v; mark('sample'); });
+    range('lightDist', function (v) { state.lightDist = clamp(Math.round(v), 0, LIGHT_MAX); mark('sample'); });
+    range('blockSize', function (v) { state.blockSize = clamp(Math.round(v), BLOCK_MIN, BLOCK_MAX); clampBlock(); mark('sample'); });
+    range('blockH', function (v) { state.blockH = clamp(v, 0, lightTop()); mark('sample'); });
     range('diffDist', function (v) { state.diffDist = v; mark('kout'); });
     range('eyeDist', function (v) { state.eyeDist = v; mark('eye'); });
     range('ambient', function (v) { state.ambient = v; mark('sample'); });
@@ -1405,6 +1738,17 @@
     $('lockSquare').addEventListener('change', function (e) { state.lockSquare = e.target.checked; mark('layout'); });
     $('xray').addEventListener('change', function (e) { state.xray = e.target.checked; mark(); });
     $('diffuser').addEventListener('change', function (e) { state.diffuser = e.target.checked; mark(); });
+    $('blockOn').addEventListener('change', function (e) { state.blockOn = e.target.checked; clampBlock(); mark('sample'); });
+    $('blockCenter').addEventListener('click', function () {
+      state.blockCx = cache.size.W / 2;
+      state.blockCy = cache.size.H / 2;
+      mark('sample');
+    });
+    $('lightCenter').addEventListener('click', function () {
+      state.lightCx = cache.size.W / 2;
+      state.lightCy = cache.size.H / 2;
+      mark('sample');
+    });
 
     $('fillMax').addEventListener('click', function () {
       state.wantCols = cache.max.maxCols;
@@ -1429,7 +1773,7 @@
       }
     });
     function panelSize(id, key) {
-      var e = $(id);
+      var e = $(id), isLight = key === 'lightW' || key === 'lightH';
       function take(final) {
         var v = +e.value;
         if (e.value === '' || !isFinite(v)) { if (final) { activeEl = null; mark(); } return; }
@@ -1438,6 +1782,7 @@
         activeEl = final ? null : e;
         if (state[key] !== v) {
           state[key] = v;
+          if (isLight) { clampLight(); mark('sample'); return; }
           state.panelPreset = 'custom';
           clampPanel();
           mark('raster');
@@ -1451,6 +1796,8 @@
     }
     panelSize('panelW', 'panelW');
     panelSize('panelH', 'panelH');
+    panelSize('lightW', 'lightW');
+    panelSize('lightH', 'lightH');
     $('panelRotate').addEventListener('click', function () {
       var w = state.panelW;
       state.panelW = state.panelH; state.panelH = w;
@@ -1555,6 +1902,7 @@
     function lost(db) { return num((1 - Math.pow(10, -db / 10)) * 100, 1); }
     var vals = {
       samples: String(C.samples),
+      rays: String(2 * C.samples),
       fresnel: num(rf * rf * 100, 1),
       tau: String(Math.round(C.diffuserTau * 100)),
       rho: String(Math.round(C.diffuserRho * 100)),

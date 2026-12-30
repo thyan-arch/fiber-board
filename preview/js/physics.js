@@ -417,6 +417,280 @@
     return out;
   }
 
+
+  // ---------------------------------------------------------------- 光源、圖片、擋光片（光線取樣）
+
+  // SPEC-3D 第 9.2 節。A 板上方從下到上最多三層：圖片（透明片，高度 film.gap）、擋光片（block.h）、光源（light.hs）。
+  //
+  //   一根光纖只收入射角在 θa 以內的光。從纖芯上一點 q、斜率 t（|t| ≤ tanθa，t = 橫向位移 ÷ 高度）往上追一條光線，
+  //   它在高度 h 的位置是 q + h·t。這條光線帶進來的輻亮度（光源的亮度當 1）：
+  //     1. 打到擋光片（擋光片不比光源高，而且 q + block.h·t 落在它的形狀裡）→ 0。
+  //     2. 穿過圖片：q + gap·t 落在圖片範圍內 → 乘上圖片那一點的顏色 T（線性 RGB，白 = 1）；沒有圖片或在範圍外 → 乘 1。
+  //     3. 到光源的高度 hs：q + hs·t 落在光源裡 → 1；沒打到光源 → 看到的是房間，ambientIn。
+  //   光纖裡的相對輻亮度是加權平均 C = Σ w_j·L_j / Σ w_j，w_j = 1 / (1 + |t_j|²)²（q 在纖芯圓盤、t 在斜率圓盤裡均勻時）。
+  //
+  //   權重怎麼來的：光線帶的光通量 dΦ = L·cosθ·dA·dΩ，換成斜率 t = tanθ 的座標，dΩ = cos³θ·d²t，
+  //   所以 dΦ = L·cos⁴θ·dA·d²t = L / (1 + |t|²)² · dA·d²t。∫ cos⁴θ d²t = π·sin²θa，和收光核 K̃ 的歸一化是同一個數。
+  //
+  //   「螢幕」模式（光源和圖片合在一起，就是原本的發光面板）是它的特例：光源的範圍 = 圖片的範圍、高度 = film.gap。
+  //   這時打到螢幕的光線亮度是 T、沒打到的是 ambientIn，q + gap·t 的分布就是 samplePanel 用的收光核 K̃，兩邊結果一致。
+  //
+  //   透明片假設完全不散射（光直直穿過去）。印在紙上的圖會把光打散，比較接近螢幕模式。
+  //
+  // 取樣（和 SPEC-3D 9.2 寫的不一樣的地方，物理模型沒有變）
+  //   a. t 不是在斜率圓盤裡均勻取、再乘 cos⁴θ，而是直接照 cos⁴θ 的比例取（sin²θ 在 0 到 sin²θa 之間均勻），每條光線的權重都是 1。
+  //      兩種做法算的是同一個積分；這樣少一次乘法，而且正上方的圓形光源／擋光片剛好是「sin²θ 小於某個數」，誤差最小。
+  //   b. q 和 t 各是一組向日葵螺旋；配對用 van der Corput 序的名次，不用規格建議的 (j·73) mod M。
+  //      實際量過：兩組螺旋用同一個黃金角，乘法配對以後 q 和 t 的角度還是綁在一起（φ_q ≈ 73·φ_t），
+  //      圖片平面上的落點 q + gap·t 有固定的偏差，取樣點加到 4,096 個也不會消失（隨機色塊圖最大差約 0.05）。
+  //   c. 光線取樣是四維的（q 兩維、t 兩維），同樣的點數比 samplePanel 的二維取樣粗，所以預設追 2 × samples 條光線。
+  //   d. 一根光纖的接收光錐如果整個落在圖片裡、也整個落在光源裡（或整個在外面），又碰不到擋光片，
+  //      結果只和圖片有關：這時直接用收光核 K̃ 在圖片上加權平均（和 samplePanel 同一組點、同樣的權重），最準也最快。
+  //
+  // 參數
+  //   fibers：{ n, x, y }；a：纖芯半徑（mm）；na：數值孔徑。
+  //   mode：'separate'（預設）｜'screen'。
+  //   film：{ x, y, w, h, mips, gap } 或 null（沒有圖片）。x、y 是左上角（板子座標，mm），gap 是它離光纖端面多遠。
+  //   light：{ x, y, w, h, hs }（長方形，hs 是它離光纖端面多遠）或 { shape: 'disc', cx, cy, r, hs }（圓形，測試對解析解用）
+  //          或 null（沒有光源）。螢幕模式不看這個欄位。
+  //   block：{ shape: 'disc'｜'square'｜'bar', cx, cy, size, h } 或 null。size：圓片是直徑、方片是邊長、
+  //          長條是長邊（沿 x 方向），短邊是長邊的 1/5。h 是它離光纖端面多遠；比光源高（h > hs）就沒有作用。
+  //   ambientIn：沒打到光源的光線看到的房間亮度（數字或 [r, g, b]）。
+  //   samples：圖片平面上取幾個點（預設 CONST.samples）；rays：追幾條光線（預設 2 × samples）。out：可重複使用的緩衝區。
+  // 回傳 Float32Array(n·3)。
+
+  // van der Corput 序的名次：perm[j] 在 0…N−1 之間，相鄰的 j 對到差很遠的名次。
+  function vdcPerm(N) {
+    var key = new Float64Array(N), idx = [], j, perm = new Int32Array(N);
+    for (j = 0; j < N; j++) {
+      var f = 1, r = 0, i = j;
+      while (i > 0) { f /= 2; r += f * (i % 2); i = Math.floor(i / 2); }
+      key[j] = r; idx.push(j);
+    }
+    idx.sort(function (x, y) { return key[x] - key[y] || x - y; });
+    for (j = 0; j < N; j++) perm[idx[j]] = j;
+    return perm;
+  }
+
+  // 光線：q（纖芯上的點，mm）與 t（斜率）。和圖片的高度無關，同一組 a、NA、條數算過就記起來（留最近用過的幾組）。
+  var rayCache = [];
+  function rayPattern(a, tanT, N) {
+    for (var c = 0; c < rayCache.length; c++) {
+      var e = rayCache[c];
+      if (e.a === a && e.tanT === tanT && e.N === N) return e;
+    }
+    var perm = null;
+    for (c = 0; c < rayCache.length; c++) if (rayCache[c].N === N) perm = rayCache[c].perm;
+    if (!perm) perm = vdcPerm(N);
+    var qx = new Float64Array(N), qy = new Float64Array(N), tx = new Float64Array(N), ty = new Float64Array(N);
+    var sin2 = tanT * tanT / (1 + tanT * tanT);
+    for (var j = 0; j < N; j++) {
+      var uS = (j + 0.5) / N * sin2, tau = Math.sqrt(uS / (1 - uS)), pt = j * GOLDEN_ANGLE;
+      tx[j] = tau * Math.cos(pt); ty[j] = tau * Math.sin(pt);
+      var i = perm[j], rq = a * Math.sqrt((i + 0.5) / N), pq = i * GOLDEN_ANGLE + 1.0;   // 多轉 1 弧度：兩組螺旋的起點錯開
+      qx[j] = rq * Math.cos(pq); qy[j] = rq * Math.sin(pq);
+    }
+    var pat = { a: a, tanT: tanT, N: N, perm: perm, qx: qx, qy: qy, tx: tx, ty: ty };
+    rayCache.unshift(pat);
+    if (rayCache.length > 4) rayCache.pop();
+    return pat;
+  }
+
+  // 圖片平面上的點與權重 K̃：和 samplePanel 的 samplePattern 同一組點（半徑 a + gap·tanθa 的向日葵螺旋）。
+  var filmPat = null;
+  function filmPattern(a, gap, tanT, M) {
+    if (filmPat && filmPat.a === a && filmPat.gap === gap && filmPat.tanT === tanT && filmPat.M === M) return filmPat;
+    var dx = new Float64Array(M), dy = new Float64Array(M), w = new Float64Array(M);
+    var sin2 = tanT * tanT / (1 + tanT * tanT), rF = a + gap * tanT, sum = 0;
+    for (var k = 0; k < M; k++) {
+      var r = rF * Math.sqrt((k + 0.5) / M), phi = k * GOLDEN_ANGLE;
+      dx[k] = r * Math.cos(phi); dy[k] = r * Math.sin(phi);
+      w[k] = kTilde(r, a, gap, tanT, sin2);
+      sum += w[k];
+    }
+    if (!(sum > 0)) { dx[0] = 0; dy[0] = 0; w[0] = 1; sum = 1; }
+    filmPat = { a: a, gap: gap, tanT: tanT, M: M, dx: dx, dy: dy, w: w, invSum: 1 / sum };
+    return filmPat;
+  }
+
+  var stkN = 0, stkFx = null, stkFy = null, stkLx = null, stkLy = null, stkBx = null, stkBy = null;
+  var stkM = 0, stkPx = null, stkPy = null;
+
+  function sampleStack(o) {
+    var fibers = o.fibers, n = fibers.n;
+    var out = (o.out && o.out.length >= n * 3) ? o.out : new Float32Array(n * 3);
+    var a = Math.max(1e-6, num(o.a, 0));
+    var theta = Math.asin(clampNA(o.na)), tanT = Math.tan(theta);
+    var amb = o.ambientIn, aR, aG, aB;
+    if (amb && typeof amb === 'object') {
+      aR = Math.max(0, num(amb[0], 0)); aG = Math.max(0, num(amb[1], 0)); aB = Math.max(0, num(amb[2], 0));
+    } else {
+      aR = aG = aB = Math.max(0, num(amb, 0));
+    }
+    var M = Math.max(1, Math.min(4096, Math.round(num(o.samples, CONST.samples))));
+    var N = Math.max(1, Math.min(8192, Math.round(num(o.rays, 2 * M))));
+    var i, k;
+    if (stkN < N) {
+      stkFx = new Float64Array(N); stkFy = new Float64Array(N); stkLx = new Float64Array(N); stkLy = new Float64Array(N);
+      stkBx = new Float64Array(N); stkBy = new Float64Array(N); stkN = N;
+    }
+    if (stkM < M) { stkPx = new Float64Array(M); stkPy = new Float64Array(M); stkM = M; }
+    var ray = rayPattern(a, tanT, N), QX = ray.qx, QY = ray.qy, TX = ray.tx, TY = ray.ty, invN = 1 / N;
+
+    // --- 圖片
+    var film = o.film, mips = film ? film.mips : null;
+    var hasFilm = !!(film && mips && mips.length > 0 && mips[0].w > 0 && mips[0].h > 0 &&
+      film.w > 0 && film.h > 0 && isFinite(film.w) && isFinite(film.h) && isFinite(film.x) && isFinite(film.y));
+    var gap = hasFilm ? Math.max(0, num(film.gap, 0)) : 0;
+    var data = null, mw = 0, sx = 0, sy = 0, wLim = 0, hLim = 0, px0 = 0, py0 = 0, rFx = 0, rFy = 0;
+    var fox = stkFx, foy = stkFy, pox = stkPx, poy = stkPy, wf = null, invSumF = 1;
+    if (hasFilm) {
+      var m0 = mips[0], pxX = film.w / m0.w, pxY = film.h / m0.h;
+      var rF = a + gap * tanT;
+      // 選 mip 層：一格的邊長 ≈ 圖片平面上的取樣間距（和 samplePanel 同一條規則）
+      var level = Math.round(Math.log(rF * Math.sqrt(Math.PI / M) / Math.sqrt(pxX * pxY)) / Math.LN2);
+      if (!(level > 0)) level = 0;
+      if (level > mips.length - 1) level = mips.length - 1;
+      var mip = mips[level], scale = Math.pow(2, level);
+      data = mip.data; mw = mip.w;
+      sx = 1 / (pxX * scale); sy = 1 / (pxY * scale);
+      wLim = Math.min(m0.w / scale, mip.w); hLim = Math.min(m0.h / scale, mip.h);
+      px0 = film.x; py0 = film.y;
+      rFx = rF * sx; rFy = rF * sy;
+      var fp = filmPattern(a, gap, tanT, M);
+      wf = fp.w; invSumF = fp.invSum;
+      for (k = 0; k < M; k++) { pox[k] = fp.dx[k] * sx; poy[k] = fp.dy[k] * sy; }
+      for (k = 0; k < N; k++) { fox[k] = (QX[k] + gap * TX[k]) * sx; foy[k] = (QY[k] + gap * TY[k]) * sy; }
+    }
+
+    // --- 光源（螢幕模式：光源就是圖片那一塊，高度 = gap）
+    var light = o.light, lDisc = false, hasLight = false, hs = Infinity;
+    var lx0 = 0, lx1 = 0, ly0 = 0, ly1 = 0, lcx = 0, lcy = 0, lr = 0;
+    if (o.mode === 'screen') {
+      if (hasFilm) { hasLight = true; hs = gap; lx0 = film.x; lx1 = film.x + film.w; ly0 = film.y; ly1 = film.y + film.h; }
+    } else if (light) {
+      hs = Math.max(0, num(light.hs, 0));
+      if (light.shape === 'disc') {
+        lDisc = true; lcx = num(light.cx, 0); lcy = num(light.cy, 0); lr = Math.max(0, num(light.r, 0));
+        hasLight = lr > 0;
+      } else {
+        lx0 = num(light.x, 0); ly0 = num(light.y, 0);
+        lx1 = lx0 + Math.max(0, num(light.w, 0)); ly1 = ly0 + Math.max(0, num(light.h, 0));
+        hasLight = lx1 > lx0 && ly1 > ly0;
+      }
+      if (!hasLight) hs = Infinity;
+    }
+    var rL = hasLight ? a + hs * tanT : 0;
+    var lox = stkLx, loy = stkLy;
+    if (hasLight) for (k = 0; k < N; k++) { lox[k] = QX[k] + hs * TX[k]; loy[k] = QY[k] + hs * TY[k]; }
+
+    // --- 擋光片（比光源高就沒有作用；沒有光源時它擋的是房間的光）
+    var block = o.block, hasBlock = false, bDisc = false, bcx = 0, bcy = 0, bhw = 0, bhh = 0, br2 = 0, bh = 0;
+    if (block && block.size > 0 && isFinite(block.size) && isFinite(block.cx) && isFinite(block.cy)) {
+      bh = Math.max(0, num(block.h, 0));
+      if (bh <= hs) {
+        hasBlock = true;
+        bcx = +block.cx; bcy = +block.cy;
+        bhw = block.size / 2;
+        if (block.shape === 'bar') bhh = block.size / 10;
+        else { bhh = bhw; bDisc = block.shape !== 'square'; }
+        br2 = bhw * bhw;
+      }
+    }
+    var rB = hasBlock ? a + bh * tanT : 0;
+    var box = stkBx, boy = stkBy;
+    if (hasBlock) for (k = 0; k < N; k++) { box[k] = QX[k] + bh * TX[k]; boy[k] = QY[k] + bh * TY[k]; }
+
+    var X = fibers.x, Y = fibers.y;
+    var ri, gi, bi, ro, go, bo, w, idx, u, v, dx, dy, lit;
+    for (i = 0; i < n; i++) {
+      var x = X[i], y = Y[i];
+      // 這根光纖的接收光錐，在每一層上是完全落在裡面、完全在外面，還是跨在邊上
+      var fS = 0, fx = 0, fy = 0;                      // 圖片：0 外面（或沒有）、1 裡面、2 邊上
+      if (hasFilm) {
+        fx = (x - px0) * sx; fy = (y - py0) * sy;
+        if (fx + rFx <= 0 || fx - rFx >= wLim || fy + rFy <= 0 || fy - rFy >= hLim) fS = 0;
+        else if (fx - rFx >= 0 && fx + rFx < wLim && fy - rFy >= 0 && fy + rFy < hLim) fS = 1;
+        else fS = 2;
+      }
+      var lS = 0, ldx = 0, ldy = 0;                    // 光源：0 外面（或沒有）、1 裡面、2 邊上
+      if (hasLight) {
+        if (lDisc) {
+          ldx = lcx - x; ldy = lcy - y;
+          var dl = Math.sqrt(ldx * ldx + ldy * ldy);
+          lS = dl + rL <= lr ? 1 : (dl - rL >= lr ? 0 : 2);
+        } else if (x + rL <= lx0 || x - rL >= lx1 || y + rL <= ly0 || y - rL >= ly1) lS = 0;
+        else if (x - rL >= lx0 && x + rL <= lx1 && y - rL >= ly0 && y + rL <= ly1) lS = 1;
+        else lS = 2;
+      }
+      var bS = false, bdx = 0, bdy = 0;                // 擋光片：有沒有可能擋到
+      if (hasBlock) {
+        bdx = bcx - x; bdy = bcy - y;
+        bS = bDisc ? (bdx * bdx + bdy * bdy < (bhw + rB) * (bhw + rB))
+                   : (bdx > -(bhw + rB) && bdx < bhw + rB && bdy > -(bhh + rB) && bdy < bhh + rB);
+      }
+
+      ri = 0; gi = 0; bi = 0; ro = 0; go = 0; bo = 0;
+      if (!bS && lS !== 2 && fS !== 2) {
+        // 每一層都是整個在裡面或整個在外面：結果只和圖片有關，用收光核 K̃ 在圖片上加權平均
+        if (fS === 0) { ri = gi = bi = 1; }
+        else {
+          for (k = 0; k < M; k++) {
+            idx = (((fy + poy[k]) | 0) * mw + ((fx + pox[k]) | 0)) * 3;
+            w = wf[k];
+            ri += w * data[idx]; gi += w * data[idx + 1]; bi += w * data[idx + 2];
+          }
+          ri *= invSumF; gi *= invSumF; bi *= invSumF;
+        }
+        if (lS === 0) { ri *= aR; gi *= aG; bi *= aB; }
+        out[i * 3] = ri; out[i * 3 + 1] = gi; out[i * 3 + 2] = bi;
+        continue;
+      }
+      if (!bS && fS === 1 && lS === 2 && !lDisc) {
+        // 最常見的情況：圖片蓋滿、光源只填了一部分的光錐（板子靠邊的光纖）
+        var ax0 = lx0 - x, ax1 = lx1 - x, ay0 = ly0 - y, ay1 = ly1 - y;
+        for (k = 0; k < N; k++) {
+          idx = (((fy + foy[k]) | 0) * mw + ((fx + fox[k]) | 0)) * 3;
+          u = lox[k]; v = loy[k];
+          if (u >= ax0 && u < ax1 && v >= ay0 && v < ay1) { ri += data[idx]; gi += data[idx + 1]; bi += data[idx + 2]; }
+          else { ro += data[idx]; go += data[idx + 1]; bo += data[idx + 2]; }
+        }
+      } else {
+        for (k = 0; k < N; k++) {
+          if (bS) {
+            dx = box[k] - bdx; dy = boy[k] - bdy;
+            if (bDisc ? dx * dx + dy * dy < br2 : (dx > -bhw && dx < bhw && dy > -bhh && dy < bhh)) continue;
+          }
+          idx = -1;
+          if (fS === 1) idx = (((fy + foy[k]) | 0) * mw + ((fx + fox[k]) | 0)) * 3;
+          else if (fS === 2) {
+            u = fx + fox[k]; v = fy + foy[k];
+            if (u >= 0 && u < wLim && v >= 0 && v < hLim) idx = ((v | 0) * mw + (u | 0)) * 3;
+          }
+          if (lS === 2) {
+            if (lDisc) { dx = lox[k] - ldx; dy = loy[k] - ldy; lit = dx * dx + dy * dy < lr * lr; }
+            else { u = x + lox[k]; v = y + loy[k]; lit = u >= lx0 && u < lx1 && v >= ly0 && v < ly1; }
+          } else lit = lS === 1;
+          if (lit) {
+            if (idx >= 0) { ri += data[idx]; gi += data[idx + 1]; bi += data[idx + 2]; } else { ri += 1; gi += 1; bi += 1; }
+          } else if (idx >= 0) { ro += data[idx]; go += data[idx + 1]; bo += data[idx + 2]; } else { ro += 1; go += 1; bo += 1; }
+        }
+      }
+      out[i * 3] = (ri + aR * ro) * invN; out[i * 3 + 1] = (gi + aG * go) * invN; out[i * 3 + 2] = (bi + aB * bo) * invN;
+    }
+    return out;
+  }
+
+  // 接收光錐被光源填滿的比例（0–1）：在板子座標 (x, y) 的一根光纖，往上看到的範圍裡有多少是光源。
+  // 用很多條光線（預設 2,048 條）算，沒有圖片、沒有擋光片、房間全黑。light 的格式和 sampleStack 一樣。
+  var fillFiber = { n: 1, x: new Float32Array(1), y: new Float32Array(1) }, fillOut = new Float32Array(3);
+  function lightFill(o) {
+    fillFiber.x[0] = num(o.x, 0); fillFiber.y[0] = num(o.y, 0);
+    sampleStack({ fibers: fillFiber, a: o.a, na: o.na, mode: 'separate', film: null, light: o.light, block: null,
+      ambientIn: 0, rays: num(o.rays, 2048), out: fillOut });
+    return fillOut[0];
+  }
+
   // ---------------------------------------------------------------- 傳輸
 
   // 一根光纖的總穿透率 [tR, tG, tB]（無單位）：兩個端面的菲涅耳損失 × 材料衰減。lengthM 單位公尺。
@@ -705,6 +979,32 @@
     var blurDirectD = blurDiameter({ a: a, na: na, gap: gap });
     var blurDiffuserD = blurDiameter({ a: a, na: na, gap: gap, diffDist: h });
 
+    // 光源（SPEC-3D 第 9 節）：分開模式是一塊在 gap + lightDist 高的燈板；螢幕模式的光源就是螢幕那一塊（高度 gap）。
+    // 沒給光源的大小位置時，當成和板子一樣大、在板子正上方。
+    var screenMode = p.lightMode === 'screen';
+    var lW = Math.max(0, num(screenMode ? first(p.panelW, p.lightW) : p.lightW, W));
+    var lH = Math.max(0, num(screenMode ? first(p.panelH, p.lightH) : p.lightH, H));
+    var lCx = num(screenMode ? first(p.panelCx, p.lightCx) : p.lightCx, W / 2);
+    var lCy = num(screenMode ? first(p.panelCy, p.lightCy) : p.lightCy, H / 2);
+    var lightHs = screenMode ? gap : gap + Math.max(0, num(p.lightDist, 0));
+    var lightRect = { x: lCx - lW / 2, y: lCy - lH / 2, w: lW, h: lH, hs: lightHs };
+    var aFill = Math.max(1e-6, a);
+    var fillCenter = lightFill({ x: W / 2, y: H / 2, a: aFill, na: na, light: lightRect });
+    // 四個角落的光纖（交錯排列時每一排的起點會錯開半格），取最暗的那一個
+    var offTop = layout === 'stagger' ? 0.25 : 0.5;
+    var offBot = layout === 'stagger' ? 0.25 + 0.5 * ((rows - 1) % 2) : 0.5;
+    var yTop = margin + 0.5 * pitchY, yBot = margin + (rows - 0.5) * pitchY;
+    var corners = [
+      [margin + offTop * pitchX, yTop], [margin + (cols - 1 + offTop) * pitchX, yTop],
+      [margin + offBot * pitchX, yBot], [margin + (cols - 1 + offBot) * pitchX, yBot]
+    ];
+    var fillCorner = 1, fillCornerMax = 0;
+    for (var ci = 0; ci < 4; ci++) {
+      var fc = lightFill({ x: corners[ci][0], y: corners[ci][1], a: aFill, na: na, light: lightRect });
+      if (fc < fillCorner) fillCorner = fc;
+      if (fc > fillCornerMax) fillCornerMax = fc;
+    }
+
     return {
       n: n, cols: cols, rows: rows, pitchX: pitchX, pitchY: pitchY,
       coreD: 2 * a,
@@ -741,6 +1041,12 @@
       // 模糊直徑（mm）：面板上的一個點在 B 板攤成多大的一團。直接看只算面板這一側，蓋描圖紙再加紙上攤開的那一段
       blurDirectD: blurDirectD,
       blurDiffuserD: blurDiffuserD,
+      // 光源：離光纖端面多高、一根光纖在光源高度看到的範圍直徑、板子中央與角落（最暗的那個角）的接收光錐被光源填滿的比例
+      lightHs: lightHs,
+      lightFootprintD: 2 * (a + lightHs * tanT),
+      lightFillCenter: fillCenter,
+      lightFillCorner: fillCorner,
+      lightFillCornerMax: fillCornerMax,
       // 直接看時，亮點從哪裡開始變暗、到哪裡完全看不到（離板子中心，mm）；eyeFullRadiusMm 是剩一半的位置
       eyeDimStartMm: eyeDist * Math.tan(Math.max(0, theta - edge)),
       eyeDarkMm: eyeDist * Math.tan(Math.min(89 * DEG, theta + edge))
@@ -763,6 +1069,8 @@
     kernelAt: kernelAt,
     buildMips: buildMips,
     samplePanel: samplePanel,
+    sampleStack: sampleStack,
+    lightFill: lightFill,
     transmission: transmission,
     buildMapping: buildMapping,
     outputColors: outputColors,
