@@ -205,7 +205,7 @@ select { width: 100%; }
 .file { position: relative; }
 .file label { display: grid; place-items: center; }
 
-/* 舞台（實驗區）：最上面一列是工具列（立體／平面圖、翻面、視角…），下面是立體畫面或兩塊板子的平面圖。
+/* 舞台（實驗區）：最上面一列是工具列（立體／平面圖、視角、抽出圖片、立起來看圖…），下面是立體畫面或兩塊板子的平面圖。
    高度固定（不跟著下面判讀的字數變）：拖面板的時候畫面不能自己變大變小。下面留 174 px 給白話判讀（四欄、最多五行）。
    平面圖的兩塊板子共用同一組列（標題一列、畫布一列），標題的字多寡不同時，兩張畫布還是一樣高。 */
 .stage {
@@ -213,15 +213,20 @@ select { width: 100%; }
   display: grid; grid-template-columns: minmax(0, 1fr) 92px minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); row-gap: 8px;
   padding: 10px 20px 14px; background: var(--stage); color: var(--stage-ink);
 }
+/* 圖片立起來看的時候（光源和圖片分開、判讀四欄），判讀最前面多一行：實驗區讓出那一行的高度，下面才不會被切掉。
+   只在按「立起來看圖／蓋回去」的那一刻變，拖東西的時候不會變。 */
+@media (min-width: 1060px) {
+  .stage[data-stand="1"] { height: calc(100% - 216px); }
+}
 .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.stagebar { grid-column: 1 / -1; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.stagebar { grid-column: 1 / -1; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .stagebar .seg { display: block; flex: none; }
 .stagebar .keys { clear: none; }
 .stagebar .keys label { flex: none; padding: 4px 13px; background: transparent; border-color: #77706d; color: var(--stage-ink); white-space: nowrap; }
 .stagebar .keys label:hover { border-color: var(--stage-ink); }
 .stagebar .keys input:checked + label { background: var(--stage-ink); border-color: var(--stage-ink); color: var(--stage); }
 .stagebar .keys input:focus-visible + label { outline-color: #fff; }
-.stagebar button { white-space: nowrap; }
+.stagebar button { white-space: nowrap; padding-inline: 10px; }
 .views { display: flex; flex: none; }
 .views button { margin-left: -1px; border-radius: 0; }
 .views button:first-child { margin-left: 0; border-radius: 3px 0 0 3px; }
@@ -256,7 +261,7 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
 .stage button:active, .stage button[aria-pressed="true"] { background: var(--stage-ink); color: var(--stage); }
 #compare { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; white-space: nowrap; }
 #panelMove, #panelFlip { white-space: nowrap; }
-#panelFlip { min-width: 6.6em; }
+#panelFlip { min-width: 6.4em; }      /* 「立起來看圖」和「蓋回去」一樣寬，按下去旁邊的按鈕才不會跳 */
 .port { position: relative; min-height: 0; overflow: hidden; }
 /* 佔位：canvas 畫上去之後會蓋住它 */
 .port::before {
@@ -283,8 +288,9 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
 }
 .verdict[data-cols="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 22px; font-size: 14px; }
 .verdict b { display: block; margin-bottom: 1px; font-size: 13px; font-weight: 700; color: var(--lamp); }
-/* 面板正面朝上時多出來的那一行：橫跨整列，排在三句判讀前面 */
-.verdict .face { grid-column: 1 / -1; padding: 8px 12px; border-left: 4px solid var(--lamp); background: var(--plate); }
+/* 立起來看圖時多出來的那一行：橫跨整列，排在其他判讀前面 */
+.verdict .face { grid-column: 1 / -1; padding: 5px 12px; border-left: 4px solid var(--lamp); background: var(--plate); }
+.verdict .face b { display: inline; margin: 0 10px 0 0; }
 .verdict .face[hidden] { display: none; }
 
 /* 讀數與說明 */
@@ -311,7 +317,7 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
 .how section > p { margin-bottom: 10px; }
 
 /* 視窗不夠寬：視角按鈕改用短的名稱（整體／上面／側面／B 板／背面），工具列才排得成一列 */
-@media (max-width: 1339px) {
+@media (max-width: 1409px) {
   .views .long { display: none; }
   .views .short { display: inline; }
 }
@@ -320,6 +326,9 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
   .presets button { flex: 1; }
   /* 判讀的四欄變窄、行數變多：多留一點高度給它，最後一句才不會被切掉 */
   .stage { height: calc(100% - 236px); }
+}
+@media (min-width: 1060px) and (max-width: 1240px) {
+  .stage[data-stand="1"] { height: calc(100% - 300px); }
 }
 
 /* 平板與聊天側窗：整頁捲動，兩塊板子停在上方，邊調邊看 */
@@ -366,11 +375,12 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto;
     column-gap: 10px; row-gap: 6px; padding: 6px 12px 8px; min-height: 400px;
   }
-  .stagebar { gap: 6px; }
-  .stagebar button, .stagebar .keys label { padding-inline: 9px; font-size: 15px; }
+  .stagebar { gap: 5px; }
+  /* 第一列要放得下：立體／平面圖、抽出、看圖、擋光片、收光、比對（400 px 寬的手機剛好一列） */
+  .stagebar button, .stagebar .keys label { padding-inline: 6px; font-size: 15px; min-width: 44px; }
   .long { display: none; }
   .short { display: inline; }
-  #panelFlip { min-width: 0; flex: 1 1 auto; }
+  #panelFlip { min-width: 44px; }
   #conesBtn { margin-left: 0; }
   .views { order: 9; flex: 1 1 100%; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .views button { padding-inline: 2px; }

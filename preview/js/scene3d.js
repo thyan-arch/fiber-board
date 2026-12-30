@@ -1,7 +1,7 @@
 /*
  * 光纖板模擬器｜3D 實驗區 FOP.scene3d（規格：SPEC-3D.md）
  *
- * 整組裝置的立體畫面：桌面、A 板（平放、四支腳架高）、發光面板（像一支大手機，可以翻面）、
+ * 整組裝置的立體畫面：桌面、A 板（平放、四支腳架高）、發光面板（像一支大手機，可以立起來看圖）、
  * 一根一根的光纖、B 板（直立在底座上）、描圖紙。
  * 這個模組不算物理，只把 app 算好的結果畫出來；鏡頭的位置會換成 B 板座標回報給 app（鏡頭就是眼睛）。
  *
@@ -13,7 +13,8 @@
  *   B 板：X = bLeft + bx，Y = bTop − by（圖片上緣在上面），正面朝 +Z，中心的 X = +190。
  *         ★ B 板比 A 板靠近觀眾（直放時 Z = 338.5，橫放 295；SPEC-3D 寫的是 0 附近）。
  *           原因：光纖朝下離開 A 板、朝 +Z 插進 B 板，要排成一根都不相碰，B 板得站在 A 板的前面（見 place 與 makeRoute 的說明）。
- *   面板正面朝上：圖片上緣在遠側（−Z）、左邊在 −X。翻面 = 繞 X 軸轉 180°。
+ *   面板蓋著：圖片上緣在靠觀眾的一側（+Z）、左邊在 −X，圖朝下。
+ *   立起來看圖（SPEC-3D 第 14 節）：靠觀眾的那條邊往上抬 90°，朝下的那一面轉成朝向觀眾，圖片上緣在上面，從預設鏡頭看圖是正的。
  *
  * 介面（SPEC-3D.md 第 6、8 節；★ 是規格以外多收的選用欄位，不給也可以）：
  *   FOP.scene3d.supported() -> boolean
@@ -23,13 +24,17 @@
  *       用兩根手指縮放、第一根剛好按在面板上時，面板會被放回原位，這時兩個也都會再呼叫一次（帶原本的值）。
  *     callbacks.onEye(eye 或 null)：鏡頭動了就回報（根數 ≤ 6,000 每幀最多一次；更多就等鏡頭停下來）。dispose 時回報一次 null。
  *     ★callbacks.onDrag(true | false)：開始／結束拖面板。
- *     ★callbacks.onFlipEnd()：翻面動畫做完，面板落定了。
  *     ★callbacks.onView(name 或 null)：切到哪個預設視角；使用者自己動了鏡頭就是 null。
  *     ★options.quality：'auto'（預設；偵測到沒有顯示卡加速就少畫一點）｜'high'｜'low'
  *     ★options.labels：false = 一開始不顯示部件名稱（預設顯示）
  *   handle.setLayout({ W, H, margin, fiberD, n, cols, rows, x, y, src })       幾何或接線變了才呼叫
- *   handle.setPanel({ x, y, w, h, canvas, pixelated, face: 'up'|'down', animate,
+ *   handle.setPanel({ x, y, w, h, canvas, pixelated, face: 'down'|'stand', ★stand,
  *                     gap（蓋著時螢幕離光纖端面幾 mm，0–100，預設 1）, ★texVersion（同一張畫布內容換了就加一） })
+ *     face = 'down' 蓋著｜'stand' 立起來看圖（要立成哪一種：取景、名牌看這個；舊的 'up' 當成 'stand'）。
+ *     stand = 現在立到幾成（0 = 蓋著 … 1 = 立直；照時間等速走的進度，緩入緩出由這裡做）。動畫由 app 每一格給新的數字，這裡只照著擺；不給就照 face 直接擺好。
+ *       螢幕：原地以遠側那條邊為軸立起來，立直以後站在板子上。
+ *       卡片（透明片，有 card）：要先抽出來（panel.x = card.xOut）；再往左退出軌道，靠觀眾的那條邊直直往上提，立在卡槽左邊、靠觀眾的那一側。
+ *     立著（stand > 0）的時候抓不到、鍵盤也移不動；沒有距離的尺寸線，名牌寫「立起來看圖中」。
  *   handle.setOutput({ colors, exposure, boardCanvas, texVersion,
  *                      ★boardRegion [x, y, w, h]（板子在 boardCanvas 裡的像素範圍，預設整張畫布就是板子） })
  *   handle.setEnvironment({ ambientLux, panelNits, boardColor, diffuser, diffDist,
@@ -41,11 +46,11 @@
  *   ★handle.setLabels(true | false)：開關部件名稱（發光面板／A 板／光纖／B 板，和左上角那行光的路線）
  *   ★handle.setNotes([字串…])：左下角的說明多加幾行（例如「B 板畫面已調亮 12 倍」）。
  *   ★handle.setKeepOut([{ x0, y0, x1, y1 }…])：名牌要避開的區域（容器裡的 CSS 像素），例如頁面疊在畫面上的提示。
- *   ★handle.isFlipping() -> boolean：翻面動畫是不是還在做。
+ *   ★handle.isFlipping() -> boolean：一律是 false（以前翻面動畫是這裡自己跑的；現在由 app 給 stand，留著只是相容）。
  *   handle.getEye() -> { ex, ey, ez }、handle.resize()、handle.dispose()
  *
  * 光源、圖片、擋光片是三個分開的東西（SPEC-3D.md 第 9 節）：
- *   setPanel 多兩個欄位：kind = 'screen'（預設：像手機的發光面板，可以翻面）｜'film'（一張透明片，不能翻面）；
+ *   setPanel 多兩個欄位：kind = 'screen'（預設：像手機的發光面板）｜'film'（一張透明片）；
  *                        hidden = true（沒有圖片：不畫，也抓不到）。
  *   ★handle.setStack({ mode: 'separate' | 'screen',
  *                      light: { x, y, w, h, dist } 或 null,      光源（燈板）：左上角與大小（板子座標，mm），dist = 離圖片多遠（0–300）
@@ -74,7 +79,7 @@
  * 直接操作（SPEC-3D.md 第 8 節）：按住面板就能拖，放開就停在那裡。
  *   鏡頭從上往下看（俯角大於 35°）：在水平面上移動。
  *   鏡頭從側面看（俯角 35° 以內）：在面向鏡頭的垂直面上移動，上下 = 面板離光纖的距離，左右 = 沿畫面的水平方向。
- *   面板正面朝上時躺在板子上，只能水平移動。兩種拖法在按下去的那一刻決定，拖到一半不會換。
+ *   兩種拖法在按下去的那一刻決定，拖到一半不會換。立起來看圖的時候不能拖。
  *   鍵盤（先點一下畫面或用 Tab 移到畫面上）：方向鍵移動 1 mm，加 Shift 是 10 mm；Page Up／Page Down 調高低。
  */
 (function (root) {
@@ -93,7 +98,6 @@
   var LEG_R = 3.2;
   var PANEL_T = 8;            // 發光面板的厚度
   var BEZEL = 3.5;            // 螢幕四周的邊框
-  var REST = 0.4;             // 面板背蓋躺在板子上時留的縫
   var PANEL_KEEP = 5;         // 拖面板時至少要有這麼多壓在板子上（和 app.js 的 clampPanel 一樣）
   var GAP_MAX = 100;          // 面板最高可以拉到離光纖端面多遠
   var LIGHT_MAX = 300;        // 光源最遠可以離圖片多遠
@@ -130,6 +134,8 @@
   var LINE_MAX = 30000;       // 超過就等距抽樣
   var EYE_LIVE_N = 6000;      // 根數在這以內，鏡頭一動就回報；更多就等鏡頭停下來
   var FLIP_MS = 800, VIEW_MS = 520;
+  var CARD_STAND_SHIFT = 20;              // 卡片立起來之前，先再往左退這麼多（mm），整張離開軌道才不會撞到
+  var STAND_REST = 0.6;                   // 螢幕立直以後，外框下緣離板面留的縫
   var OVERVIEW_AZ = 0, OVERVIEW_EL = 14;   // 預設視角：從正前方、往下看 14°
   var SIDE_CAM_ABOVE = 9;                  // 「從側面看」：鏡頭水平看過去，高度比 A 板上表面高這麼多（面板一拉高就看得到它底下亮著的螢幕）
   var OVERVIEW_CONE = 25.5;                // 預設視角下，B 板每根光纖和視線的夾角不超過這麼多（度）
@@ -1059,10 +1065,10 @@
 
     // ---------- 發光面板
     // 群組的原點在面板正中央（厚度的中間）。本體座標（正面朝上、沒轉的時候）：
-    //   +X = 圖片的右、−Z = 圖片的上、+Y = 螢幕朝外。rotation.x = 0 正面朝上，π 蓋上去。
+    //   +X = 圖片的右、−Z = 圖片的上、+Y = 螢幕朝外。rotation.x = π 蓋著（圖朝下），π/2 立直（圖朝向觀眾、上緣在上面）。
     var panelSize = { w: 0, h: 0 };
-    var flipAngle = Math.PI;          // 現在轉到幾度（0 = 正面朝上，π = 蓋上去）
-    var flipAnim = null;              // { from, to, t0, pull }
+    var standK = 0;                   // 現在立到幾成（0 = 蓋著 … 1 = 立直；等速的進度）；app 每一格給（setPanel 的 stand）
+    var flipAngle = Math.PI;          // 現在的 rotation.x（π = 蓋著，π/2 = 立直）
     var camLens = null;
     var rimMesh = null, rimOn = false;
     var rimLamp = null, rimBlock = null, rimWhich = '';      // 光源、擋光片的亮邊；現在亮著的是哪一樣（'film'｜'light'｜'block'｜''）
@@ -1085,7 +1091,7 @@
     }
 
     // 圖片（透明片）：一張薄片，貼著圖片的貼圖，兩面都看得到。座標和面板的螢幕一樣（形狀的 +y 是圖片的上、貼圖那一面在本體的 +Y），
-    // 所以擺放、翻面角度（固定是 π：圖朝下）都和面板共用同一套。
+    // 所以擺放、立起來的角度都和面板共用同一套。
     function buildFilm(w, h) {
       clearGroup(panelGroup);
       panelSize.w = w; panelSize.h = h; panelSize.kind = 'film';
@@ -1367,25 +1373,62 @@
     function gapNow() { return clamp(panel && isFinite(panel.gap) ? +panel.gap : 1, 0, GAP_MAX); }
     function panelGap() { return Math.max(GAP_SHOW_MIN, gapNow()); }
 
-    // 照現在的翻面角度擺好面板。蓋著的時候螢幕離板面 gap，朝上的時候背蓋躺在板子上；
-    // 翻到一半時抬高，讓面板的下緣不會插進板子。
-    var tmpC = { x: 0, z: 0 };
+    // 照現在立到幾成（standK）擺好面板。蓋著的時候螢幕離板面 gap、圖朝下；立直的時候圖朝向觀眾、上緣在上面。
+    // 轉的是「靠觀眾的那條邊往上抬」：以發光面（透明片）遠側那條邊為軸，rotation.x 從 π 轉到 π/2。
+    //   螢幕：軸留在原地，邊立邊降到板面（立直以後外框下緣站在板子上）；gap 很小時反過來稍微墊高，外框的角才不會插進板子。
+    //   卡片：先再往左退一小段（整張離開軌道），然後靠觀眾的那條邊直直往上提、遠側那條邊跟著往觀眾滑過來，
+    //         立直以後站在卡槽左邊、靠觀眾的那一側（留在遠側的話，從預設鏡頭看會被光源的邊擋到一角）。
+    // standPose(k)：k 是照時間等速走的進度（0–1），緩入緩出在這裡做；回傳軸的位置與角度，panelGroup 的原點（面板正中央）由它推出來。
+    var tmpC = { x: 0, z: 0 }, pose = { x: 0, pivY: 0, pivZ: 0, th: Math.PI, rot: 0 };
+    function standPose(k) {
+      panelCenterXZ(tmpC);
+      var film = panel.kind === 'film', y0 = A_TOP + panelGap(), rot, a;
+      pose.x = tmpC.x; pose.pivY = y0; pose.pivZ = tmpC.z - panel.h / 2;
+      if (film && panel.card) {
+        // 卡片要整張抽出來才立得起來：立著（k > 0）的位置一律從「完全抽出」算，不管 panel.x 現在滑到哪
+        // 前四分之一先往左退出軌道，接著才轉（兩段稍微重疊，各自緩入緩出）
+        rot = ease((k - 0.15) / 0.85); a = rot * Math.PI / 2;
+        pose.x = (k > 0 ? g.aLeft + panel.card.xOut + panel.w / 2 : tmpC.x) - CARD_STAND_SHIFT * smooth(0, 0.25, k);
+        pose.pivZ = tmpC.z + panel.h / 2 - panel.h * Math.cos(a);
+      } else {
+        rot = ease(k); a = rot * Math.PI / 2;
+        if (!film) pose.pivY = y0 + (A_TOP + BEZEL + STAND_REST - y0) * Math.sin(a);
+      }
+      pose.rot = rot; pose.th = Math.PI - a;
+      return pose;
+    }
     function placePanel() {
       placeStack();
       placeSlot();
       if (!panel || panel.hidden) { panelGroup.visible = false; haloMesh.visible = false; glowMesh.visible = false; placeCones(); return; }
       panelGroup.visible = true;
-      panelCenterXZ(tmpC);
-      var s = flipAngle / Math.PI;                              // 0 朝上 … 1 蓋著
-      var yUp = A_TOP + REST + PANEL_T / 2 + 1.2, yDown = A_TOP + panelGap() + PANEL_T / 2 + 0.25;
-      var lift = (panel.h / 2 + BEZEL + 16) * Math.sin(flipAngle);
-      var y = yUp + (yDown - yUp) * s + lift;
-      panelGroup.position.set(tmpC.x, y, tmpC.z);
-      panelGroup.rotation.set(flipAngle, 0, 0);
-      // 面板四周那圈漏出來的光只有螢幕才有（透明片自己不發光）
-      placeHalo(tmpC.x, tmpC.z, panel.kind !== 'film' && flipAngle > Math.PI / 2 ? clamp(1 - (y - yDown) / 22, 0, 1) : 0);
+      var q = standPose(standK), ys = PANEL_T / 2 + 0.25, hh = panel.h / 2;
+      flipAngle = q.th;
+      var cs = Math.cos(q.th), sn = Math.sin(q.th);
+      var y = q.pivY - ys * cs + hh * sn, z = q.pivZ - ys * sn - hh * cs;
+      var yDown = A_TOP + panelGap() + ys;
+      panelGroup.position.set(q.x, y, z);
+      panelGroup.rotation.set(q.th, 0, 0);
+      // 立起來是要看圖：透明片立直以後畫成不透明的，圖才看得清楚
+      var op = 0.74 + 0.26 * q.rot;
+      if (M.film.opacity !== op) M.film.opacity = op;
+      // 面板四周那圈漏出來的光只有螢幕才有（透明片自己不發光）；一抬起來就消失
+      placeHalo(tmpC.x, tmpC.z, panel.kind !== 'film' ? clamp(1 - (y - yDown) / 22, 0, 1) : 0);
       placeCones();
     }
+    // 立著的圖（螢幕或卡片）四個角在世界座標的位置：下左、下右、上左、上右（照 k 成的姿勢算；取景、名牌用）
+    var standPts = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    function standCorners(k) {
+      var q = standPose(k), hw = panel.w / 2 + (panel.kind === 'film' ? 0 : BEZEL), ex = panel.kind === 'film' ? 0 : BEZEL;
+      var cs = Math.cos(q.th), sn = Math.sin(q.th);
+      // 軸在發光面遠側那條邊上；沿著面往「圖片上緣」走 d：y 加 d·sinθ、z 減 d·cosθ
+      for (var i = 0; i < 4; i++) {
+        var d = (i & 2) ? panel.h + ex : -ex;
+        standPts[i].set(q.x + ((i & 1) ? hw : -hw), q.pivY + d * sn, q.pivZ - d * cs);
+      }
+      return standPts;
+    }
+    function standing() { return !!panel && !panel.hidden && (standK > 0 || panel.face === 'stand'); }
 
     // 面板蓋著的時候，螢幕的光會從面板和板子之間那條縫漏出來，在面板四周的板面上照出一圈淡淡的光。
     // 這一圈是示意（顏色取螢幕邊緣那一排的顏色，往外淡掉），讓人一眼看得出「下面是亮著的螢幕」。
@@ -1633,7 +1676,7 @@
             if (cutP.length) { nCut = fanInto(tallCutPos, nCut, cutP, yl - 0.1); cutA = polyArea(cutP); }
           }
         }
-        if (filmShown() && gapNow() > 0.5 && panel.face !== 'up' && layout.x[list[i]] >= panel.x && layout.x[list[i]] <= panel.x + panel.w) nRing = ringInto(tallRingPos, nRing, cx, cz, a + gapNow() * tanT, A_TOP + panelGap() - 0.1);
+        if (filmShown() && gapNow() > 0.5 && !standing() && layout.x[list[i]] >= panel.x && layout.x[list[i]] <= panel.x + panel.w) nRing = ringInto(tallRingPos, nRing, cx, cz, a + gapNow() * tanT, A_TOP + panelGap() - 0.1);
         tall.fill.push(full > 0 ? polyArea(lit) / full : 0); tall.cut.push(full > 0 ? cutA / full : 0);
         // 圓錐面：端面 → 擋光片的高度（沒碰到擋光片就取中間）→ 光源。上半段的亮度 = 沒被擋掉的比例。
         var rr = [a, rMid, rMid, RL], yy = [yb, yMid, yMid, yl], kk = [1, 1, pass, pass];
@@ -1696,10 +1739,10 @@
       var dx = camera.position.x - tmpC.x, dz = camera.position.z - tmpC.z;
       return Math.abs(dz) >= Math.abs(dx) ? (dz >= 0 ? 0 : 1) : (dx >= 0 ? 2 : 3);
     }
-    // 照現在的 gap 把光錐擺好。面板在翻面、正面朝上、或沒有蓋到任何光纖時不畫。
+    // 照現在的 gap 把光錐擺好。面板立著（或正在立起來、蓋回去）、或沒有蓋到任何光纖時不畫。
     function placeCones() {
       placeTall();
-      var show = cones.on && cones.theta > 0 && cones.a > 0 && panel && !panel.hidden && layout && panel.face !== 'up' && !flipAnim && flipAngle > Math.PI - 1e-3;
+      var show = cones.on && cones.theta > 0 && cones.a > 0 && panel && !panel.hidden && layout && !standing();
       if (!show) { coneGroup.visible = false; cones.count = 0; cones.side = -1; if (panel) cones.side = coneSide(); return; }
       // 面板位置、板子、鏡頭在哪一側變了才重新挑
       var side = cones.side = coneSide();
@@ -1910,16 +1953,24 @@
       var cardX = cardOut() ? g.aLeft + panel.x - CARD_TAB_L - 6 : null, cardY = A_TOP + (panel ? panelGap() : 0);
       var cardZ0 = panel ? g.Az + g.H / 2 - panel.y - panel.h : 0, cardZ1 = panel ? g.Az + g.H / 2 - panel.y : 0;
       function addCard() { if (cardX !== null) { add(cardX, cardY, cardZ0); add(cardX, cardY, cardZ1); } }
+      // 立起來看圖：立直以後的四個角（上面多留一點給名牌）也要在畫面裡
+      var sp = panel && !panel.hidden && panel.face === 'stand' ? standCorners(1) : null;
+      function addStand(extra) {
+        if (!sp) return;
+        for (var q = 0; q < 4; q++) add(sp[q].x + ((q & 1) ? 6 : -6 - (panel.kind === 'film' ? CARD_TAB_L : 0)), sp[q].y + ((q & 2) ? (extra || 0) : 0), sp[q].z);
+      }
       if (name === 'boardA') {
         var pc = panel ? panelCenterXZ({ x: 0, z: 0 }) : { x: g.Ax, z: g.Az };
         var x0 = Math.min(g.aLeft - FRAME_W, pc.x - pw / 2 - BEZEL), x1 = Math.max(g.aLeft + W + FRAME_W, pc.x + pw / 2 + BEZEL);
         var zA = Math.min(g.Az - H / 2 - FRAME_W, pc.z - ph / 2 - BEZEL), zB = Math.max(g.Az + H / 2 + FRAME_W, pc.z + ph / 2 + BEZEL);
         if (lamp) { x0 = Math.min(x0, lamp.x0); x1 = Math.max(x1, lamp.x1); zA = Math.min(zA, lamp.z0); zB = Math.max(zB, lamp.z1); }
         if (cardX !== null) x0 = Math.min(x0, cardX);
+        if (sp) { x0 = Math.min(x0, sp[0].x - 6 - CARD_TAB_L); x1 = Math.max(x1, sp[1].x + 6); zA = Math.min(zA, sp[0].z - 6); zB = Math.max(zB, sp[0].z + 6); }
         tgt.set((x0 + x1) / 2, A_TOP, (zA + zB) / 2);
         dir.set(0, Math.cos(0.1), Math.sin(0.1));                 // 幾乎正上方，稍微偏向觀眾，畫面的上方就是遠側
-        var pTop = A_TOP + PANEL_T + (panel && panel.face !== 'up' ? panelGap() : 0);       // 面板拉高了就離鏡頭比較近，要多退一點
+        var pTop = A_TOP + PANEL_T + (panel ? panelGap() : 0);       // 面板拉高了就離鏡頭比較近，要多退一點
         if (lamp) pTop = Math.max(pTop, lamp.top);
+        if (sp) pTop = Math.max(pTop, sp[2].y);
         add(x0, pTop, zA); add(x1, pTop, zA); add(x0, pTop, zB); add(x1, pTop, zB);
         pad = 1.1;
       } else if (name === 'side') {
@@ -1931,6 +1982,8 @@
         var sx0 = g.aLeft - FRAME_W - 10, sx1 = g.bLeft + W + 24, sz1 = g.Bz + BASE_FRONT;
         if (lamp) sx0 = Math.min(sx0, lamp.x0 - 10);
         if (cardX !== null) sx0 = Math.min(sx0, cardX);
+        // 立著的圖上面還要放名牌，左上角又有說明：上面多留一段（照現在一毫米大約幾個像素估）
+        if (sp) { sx0 = Math.min(sx0, sp[0].x - 10 - CARD_TAB_L); sTop = Math.max(sTop, sp[2].y + 34 + (lastH > 0 ? (cornerBox.flowH + 44) * (sp[2].y + 60) / (0.8 * lastH) : 60)); }
         tgt.set((sx0 + sx1) / 2, A_TOP + SIDE_CAM_ABOVE, g.Az);
         dir.set(0, 0, 1);
         add(sx0, 0, g.Az + H / 2 + FRAME_W); add(sx0, sTop, g.Az + H / 2 + FRAME_W);
@@ -1952,7 +2005,7 @@
         add(g.aLeft - FRAME_W, 0, zb0); add(g.bLeft + W + 22, 0, zb0); add(g.aLeft - FRAME_W, 0, zb1); add(g.bLeft + W + 22, 0, zb1);
         add(g.aLeft - FRAME_W, A_TOP + PANEL_T, zb0); add(g.aLeft - FRAME_W, A_TOP + PANEL_T, g.Az + H / 2);
         add(g.bLeft, g.bTop, g.Bz); add(g.bLeft + W, g.bTop, g.Bz);
-        addLamp(6); addCard();
+        addLamp(6); addCard(); addStand(10);
         pad = 1.04;
       } else {
         var top = Math.max(g.bTop, A_TOP + PANEL_T + 20, lamp ? lamp.top : 0);
@@ -1966,7 +2019,7 @@
         add(g.aLeft, H_LOW - 6, zl); add(g.aLeft, H_TOP, zl);                                         // 光纖最靠觀眾、最左邊的地方
         add(g.bLeft - 22, 0, z1); add(xb, 0, z1); add(xb, 0, g.Bz - BASE_BACK);                       // B 板的底座
         add(g.bLeft, g.bTop, g.Bz); add(xb - 24, g.bTop, g.Bz);
-        addLamp(14); addCard();
+        addLamp(14); addCard(); addStand(30);
         pad = 1.06;
       }
       dir.normalize();
@@ -2026,7 +2079,10 @@
             if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
           }
           // 畫面最上面那一條是左上角的說明（光的路線、黃色圓錐是什麼）：光源就在左上方，取景時把那一條讓出來，才不會被字蓋住
-          var bandT = name === 'overview' && lamp && lastH > 0 ? Math.min(0.3, (cornerBox.flowH + 14) / lastH) : 0;
+          // 立著的圖上面還有一張名牌；手機上「抓著拖拖看」的提示也疊在上面那一條（keepOut），一起讓出來
+          var topBox = cornerBox.flowH + 14, kq;
+          if (sp) { for (kq = 0; kq < keepOut.length; kq++) if (keepOut[kq].y0 < lastH * 0.3 && keepOut[kq].y1 + 6 > topBox) topBox = keepOut[kq].y1 + 6; topBox += 30; }
+          var bandT = name === 'overview' && (lamp || sp) && lastH > 0 ? Math.min(0.34, topBox / lastH) : 0;
           var yTopU = tv * (1 - 2 * bandT), yMidU = (yTopU - tv) / 2, yHalfU = (yTopU + tv) / 2;
           tgt.addScaledVector(right, (x0 + x1) / 2 * dist).addScaledVector(upv, ((y0 + y1) / 2 - yMidU) * dist);
           var k = Math.max((x1 - x0) / 2 / th, (y1 - y0) / 2 / yHalfU) * pad;
@@ -2070,6 +2126,7 @@
       killInertia();
       var v = viewPreset(name);
       framedCard = cardOut() ? panel.x : null;
+      framedStand = !!(panel && !panel.hidden && panel.face === 'stand');
       if (instant || reduceMotion || !firstRenderDone) {
         camAnim = null;
         camera.position.copy(v.pos);
@@ -2141,7 +2198,6 @@
       if (disposed) return;
       var again = false;
       ts = now();
-      if (flipAnim) again = stepFlip(ts) || again;
       if (camAnim) again = stepCam(ts) || again;
       else if (controls.enabled && controls.enableDamping) {
         // 放開以後還會滑一下：滑的時候每幀都要更新（它會再發 change，下一幀繼續）。
@@ -2209,12 +2265,14 @@
     // 就往上或往下讓開；讓不開就先不顯示（總比兩塊字疊在一起好）。
     var LABEL_ORDER = ['dist', 'distL', 'distB', 'lamp', 'panel', 'b', 'a', 'fiber'];
     var keepOut = [];                 // 呼叫端說「這幾塊有別的東西，名牌不要放上去」（畫面裡的像素座標）
+    var standRect = null;             // 立著的圖在畫面上佔的範圍：名牌不要蓋在圖上（「立起來看圖中」那一張除外，它排第一個）
     function layoutLabels() {
       var placed = [], i, j, L, w;
       for (i = 0; i < keepOut.length; i++) placed.push(keepOut[i]);
       if (cornerBox.flowW) placed.push({ x0: 8, y0: 8, x1: 8 + cornerBox.flowW, y1: 8 + cornerBox.flowH });
       if (cornerBox.noteW) placed.push({ x0: 8, y0: lastH - 8 - cornerBox.noteH, x1: 8 + cornerBox.noteW, y1: lastH - 8 });
       for (i = 0; i < LABEL_ORDER.length; i++) {
+        if (i === 1 && standRect) placed.push(standRect);
         L = LABELS[LABEL_ORDER[i]]; w = L.want;
         if (!w) { if (L.shown) { L.shown = false; L.chip.style.visibility = 'hidden'; L.line.style.display = L.dot.style.display = 'none'; } continue; }
         if (!L.shown) { L.shown = true; L.chip.style.visibility = 'visible'; }
@@ -2340,11 +2398,23 @@
       var W = g.W, H = g.H, i, p, L;
       var liftable = camPitch() <= TILT_FLAT;
 
-      // 距離標示（圖片或螢幕）：蓋著而且不在翻面時，畫尺寸線；名牌放在線的左邊（放不下就上面或下面）
+      // 距離標示（圖片或螢幕）：蓋著的時候畫尺寸線；名牌放在線的左邊（放不下就上面或下面）
       // 畫面很窄（手機）時名牌只寫「名稱＋數字」，才不會蓋住東西。
+      // 立起來看圖：沒有距離，名牌改寫「立起來看圖中」，放在立著的圖上緣的上面；正在立起來、蓋回去的途中先不寫。
       L = LABELS.dist;
-      var settled = filmShown() && panelGroup.visible && !flipAnim;
-      if (settled && panel.face !== 'up') {
+      var isUp = standing(), moving = isUp && standK < 1;
+      var settled = filmShown() && panelGroup.visible && !moving;
+      standRect = null;
+      if (isUp && standK > 0 && panelGroup.visible) {
+        var sq = standCorners(standK), rx0 = 1e9, ry0 = 1e9, rx1 = -1e9, ry1 = -1e9, rAll = true;
+        for (i = 0; i < 4; i++) {
+          p = toScreen(sq[i].x, sq[i].y, sq[i].z, scrC);
+          if (!p.ok) { rAll = false; break; }
+          if (p.x < rx0) rx0 = p.x; if (p.x > rx1) rx1 = p.x; if (p.y < ry0) ry0 = p.y; if (p.y > ry1) ry1 = p.y;
+        }
+        if (rAll && rx1 - rx0 > 12 && ry1 - ry0 > 12) standRect = { x0: rx0, y0: ry0, x1: rx1, y1: ry1 };
+      }
+      if (settled && !isUp) {
         var gv = gapNow(), film = panel.kind === 'film', nm = film ? '圖片' : '螢幕';
         panelCenterXZ(tmpC);
         // 卡片抽出來了，就量卡槽原位（板子上方）那一角，不跟著卡片跑到板子外面
@@ -2352,15 +2422,18 @@
         dimCornerOf(tmpC.x, tmpC.z, panel.w / 2 + (film ? 0 : BEZEL), panel.h / 2 + (film ? 0 : BEZEL), A_TOP + panelGap(), -1, true);
         placeDim('dist', A_TOP, A_TOP + panelGap(), gv < 0.5 ? nm + '貼著光纖' : (narrow ? nm + ' ' + gv.toFixed(1) + ' mm' : nm + '離光纖 ' + gv.toFixed(1) + ' mm'), -1, liftable);
       } else if (settled) {
-        // 正面朝上：不顯示距離，改說明為什麼 B 板不亮
         hideDim();
-        setLabelText(L, narrow ? '朝上：光纖被背蓋擋住' : '正面朝上，光纖被背蓋擋住');
+        setLabelText(L, '立起來看圖中');
         if (L.arrowOn) { L.arrowOn = false; L.arrow.style.display = 'none'; L.w = 0; }
-        panelCenterXZ(tmpC);
-        p = toScreen(tmpC.x, A_TOP + PANEL_T, tmpC.z + panel.h / 2 + BEZEL, scrC);
+        var sc4 = standCorners(1), stTop = 1e9, stX = 0, stAny = false;
+        for (i = 2; i < 4; i++) {
+          p = toScreen(sc4[i].x, sc4[i].y, sc4[i].z, scrC);
+          if (p.ok) { stAny = true; if (p.y < stTop) stTop = p.y; }
+          stX += p.x / 2;
+        }
         if (!L.w) { L.w = L.chip.offsetWidth; L.h = L.chip.offsetHeight; }
-        if (inView(p, 30)) placeLabel(L, p.x, p.y, 0, L.h / 2 + 10, false); else hideLabel(L);
-      } else if (slotNow && !flipAnim) {
+        if (stAny && stX > -40 && stX < lastW + 40 && stTop < lastH + 40) placeLabel(L, clamp(stX, L.w / 2 + 4, lastW - L.w / 2 - 4), Math.max(stTop, L.h + 14), 0, -(L.h / 2 + 9), false); else hideLabel(L);
+      } else if (slotNow && !isUp) {
         // 卡槽是空的：量卡槽離光纖多遠（抓著軌道可以調）
         var gs = gapNow();
         dimCornerOf((slotNow.x1 + g.aLeft + panel.card.xIn) / 2, slotNow.zc, panel.w / 2, panel.h / 2, slotNow.y, -1, true);
@@ -2369,12 +2442,13 @@
 
       // 光源：離圖片多遠（卡槽是空的就寫離光纖多遠）。尺寸線立在光源靠鏡頭、偏左的那個角，從圖片（或板面）量到發光面。
       if (sep && lightGroup.visible) {
-        var hasF = filmShown(), baseY = hasF ? A_TOP + panelGap() : A_TOP, ld = stack.light.dist;
+        var hasF = filmShown() && !isUp, baseY = hasF ? A_TOP + panelGap() : A_TOP, ld = stack.light.dist;      // 圖片立起來了：卡槽是空的，量到光纖
         lightCenterXZ(tmpC);
-        dimCornerOf(tmpC.x, tmpC.z, stack.light.w / 2 + LAMP_BEZEL, stack.light.h / 2 + LAMP_BEZEL, lightGroup.position.y, -1, false);
+        var lside = isUp ? 1 : -1;                            // 圖片立在左邊的時候，尺寸線和名牌改放右邊，才不會蓋在圖上
+        dimCornerOf(tmpC.x, tmpC.z, stack.light.w / 2 + LAMP_BEZEL, stack.light.h / 2 + LAMP_BEZEL, lightGroup.position.y, lside, false);
         placeDim('distL', baseY, lightGroup.position.y,
           hasF ? (ld < 0.5 ? '光源貼著圖片' : (narrow ? '光源 ' + mm(ld) + ' mm' : '光源離圖片 ' + mm(ld) + ' mm'))
-            : (lightHs() < 0.5 ? '光源貼著光纖' : '光源離光纖 ' + mm(lightHs()) + ' mm'), -1, liftable);
+            : (lightHs() < 0.5 ? '光源貼著光纖' : '光源離光纖 ' + mm(lightHs()) + ' mm'), lside, liftable);
       } else { hideDimOf(DIMS.distL); hideLabel(LABELS.distL); }
 
       // 擋光片：離光纖多遠。尺寸線立在它靠鏡頭、偏右的那一邊（和另外兩條錯開），名牌放右邊。
@@ -2412,8 +2486,10 @@
       // 螢幕：放在它在畫面上最高的那一點上面。
       // 光源和圖片分開時，這一張是圖片的名牌：指著卡片左邊的把手，寫明它是插在卡槽裡的（畫面很窄時不放）。
       L = LABELS.panel;
-      if (panel && panelGroup.visible && panel.kind === 'film') {
-        if (!narrow && !flipAnim) {
+      if (panel && panelGroup.visible && isUp) {
+        hideLabel(L);                                          // 立著（或正在立起來）：只留「立起來看圖中」那一張
+      } else if (panel && panelGroup.visible && panel.kind === 'film') {
+        if (!narrow) {
           setLabelText(L, cardOut() ? (panel.x <= panel.card.xOut + 0.5 ? '圖片（抽出來了）' : '圖片（插到一半）') : (panel.card ? '圖片（插在卡槽裡）' : '圖片（透明片）'));
           if (!L.w) { L.w = L.chip.offsetWidth; L.h = L.chip.offsetHeight; }
           panelCenterXZ(tmpC);
@@ -2421,8 +2497,7 @@
           if (inView(p, 10)) placeLabel(L, p.x, p.y, -(L.w / 2 + 12), -(L.h / 2 + 16), true); else hideLabel(L);
         } else hideLabel(L);
       } else if (panel && panelGroup.visible) {
-        var down = panel.face !== 'up';
-        setLabelText(L, down ? '螢幕（朝下蓋著）' : '螢幕（朝上）');
+        setLabelText(L, '螢幕（朝下蓋著）');
         if (!L.w) { L.w = L.chip.offsetWidth; L.h = L.chip.offsetHeight; }
         var hw = panel.w / 2 + BEZEL, hh = panel.h / 2 + BEZEL, top = 1e9, sx = 0, any = false;
         panelGroup.updateMatrixWorld();
@@ -2475,50 +2550,6 @@
       if (!userMoved) { userMoved = true; if (callbacks.onView) callbacks.onView(null); }
     });
     controls.addEventListener('end', function () { interacting = false; inertiaUntil = now() + 1200; requestRender(); });
-
-    // ---------- 翻面
-    function stepFlip(ts) {
-      var k = clamp((ts - flipAnim.t0) / FLIP_MS, 0, 1);
-      flipAngle = flipAnim.from + (flipAnim.to - flipAnim.from) * ease(k);
-      placePanel();
-      var pull = flipAnim.pull;
-      if (pull && (userMoved || camAnim)) pull = flipAnim.pull = null;       // 使用者自己動了鏡頭，就不幫他拉
-      if (pull) {
-        // 面板立起來的時候比 B 板還高：鏡頭跟著往後退一點，翻完再回到原位
-        var f = k >= 1 ? 0 : Math.pow(Math.abs(Math.sin(flipAngle)), 0.8);
-        camera.position.copy(pull.tgt).addScaledVector(pull.dir, pull.dist + pull.extra * f);
-        camera.lookAt(pull.tgt);
-        if (k >= 1) controls.update();
-      }
-      if (k >= 1) {
-        flipAngle = flipAnim.to; flipAnim = null; placePanel();
-        if (callbacks.onFlipEnd) callbacks.onFlipEnd();
-        return false;
-      }
-      return true;
-    }
-
-    // 翻面翻到立起來時，面板最高的那條邊要退多遠才看得到（照現在鏡頭的方向算）。
-    // 使用者自己轉過鏡頭就不動他的鏡頭，回傳 null。
-    function flipPull() {
-      if (userMoved || camAnim || !sized || !panel) return null;
-      killInertia();
-      var tgt = controls.target.clone(), dir = camera.position.clone().sub(tgt), dist = dir.length();
-      if (dist < 1) return null;
-      dir.multiplyScalar(1 / dist);
-      var upv = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion), right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
-      var tv = Math.tan(camera.fov * Math.PI / 360), th = tv * camera.aspect, need = 0, rel = new THREE.Vector3();
-      panelCenterXZ(tmpC);
-      var top = A_TOP + panel.h + 2 * BEZEL + 26, hw = panel.w / 2 + BEZEL;
-      for (var sx = -1; sx <= 1; sx += 2) {
-        rel.set(tmpC.x + sx * hw, top, tmpC.z).sub(tgt);
-        var fwd = rel.dot(dir);
-        need = Math.max(need, fwd + Math.abs(rel.dot(right)) / th, fwd + Math.abs(rel.dot(upv)) / tv);
-      }
-      need = Math.min(need * 1.03, controls.maxDistance);
-      if (need <= dist + 1) return null;
-      return { tgt: tgt, dir: dir, dist: dist, extra: need - dist };
-    }
 
     // ---------- 大小
     var sized = false, everSized = false, lastW = 0, lastH = 0;
@@ -2575,7 +2606,8 @@
     // 游標下面是不是面板（圖片）。它從側面看只是一條細細的邊，很難點中：
     // 所以把四周放寬幾個像素（滑鼠 7、手指 14）都算抓得到。回傳抓到的那一點（世界座標）與距離，或 null。
     function pickPanel(e, k) {
-      if (!panel || panel.hidden || !panelGroup.visible || flipAnim || !sized) return null;
+      if (!panel || panel.hidden || !panelGroup.visible || !sized) return null;
+      if (standing()) return null;                             // 立起來看圖的時候不能拖
       if (panel.card && panel.card.locked) return null;        // 卡片正在自己滑（換圖的動畫）
       panelGroup.updateMatrixWorld();
       var pad = padAt(e, panelGroup.position, k), film = panel.kind === 'film';
@@ -2666,12 +2698,12 @@
         // 軌道：卡片插在裡面時，從側面看到的就是這條軌道（卡片的邊夾在裡面），抓它就當成抓卡片（可以左右滑、也可以調高低）；
         // 卡槽是空的才是只調高低。
         best = pickRail(e, k);
-        if (best && filmShown()) best.rail = false;
+        if (best && filmShown() && !standing()) best.rail = false;      // 圖片立起來了，卡槽是空的：抓軌道只調高低
       }
       return best || inner;
     }
     function pickObject(e) {
-      if (flipAnim || !sized) return null;
+      if (!sized) return null;
       setRay(e);
       var best = null;
       for (var q = 0; q < PICK_STEPS.length && !best; q++) best = pickAt(e, PICK_STEPS[q]);
@@ -2734,6 +2766,7 @@
     function moveObj(obj, cx, cz) {
       if (obj === 'light') return setLightCenter(cx, cz);
       if (obj === 'block') return setBlockCenter(cx, cz);
+      if (standing()) return false;                            // 立著的圖不能移（抓著空卡槽的軌道只調高低）
       if (isCard()) return panel.hidden ? false : setCardLeft(cx - g.aLeft - panel.w / 2);       // 卡片只能沿卡槽（X）滑
       return setPanelCenter(cx, cz);
     }
@@ -2744,7 +2777,7 @@
       if (obj === 'light') {
         var changed = false;
         gapPushed = false;
-        if (panel && !filmShown() && panel.face !== 'up') {
+        if (panel && !filmShown()) {
           // 卡槽是空的：光源降到卡槽以後，繼續往下會把整組一起壓下去；拉回來，卡槽回到原本的高度
           var base = drag && drag.obj === 'light' ? drag.gap0 : gapNow(), ng0 = roundGap(Math.min(base, Math.max(0, h)));
           if (ng0 !== gapNow()) { panel.gap = ng0; changed = gapPushed = true; }
@@ -2760,7 +2793,6 @@
         stack.block.h = bh;
         return true;
       }
-      if (panel.face === 'up') return false;                   // 正面朝上時面板躺在板子上，不能調高度
       var ng = roundGap(h);
       if (ng === gapNow()) return false;
       panel.gap = ng;
@@ -2790,6 +2822,7 @@
     // 卡片現在是不是抽出來了（有一部分在卡槽原位的左邊外面）
     function cardOut() { return isCard() && !panel.hidden && panel.x < panel.card.xIn - 1; }
     var framedCard = null;            // 上次取景時，抽出來的卡片在哪（左緣，板子座標）；插著的時候是 null
+    var framedStand = false;          // 上次取景時，圖是不是立著的
     // 要不要為了卡片重新取景：卡片插回去了（取景收回來），或抽出來的卡片左端（連把手）跑到畫面外面了。
     // 只抽出一點點、還在畫面裡的時候不動鏡頭。
     function cardMoved() {
@@ -2797,30 +2830,48 @@
       var p = toScreen(g.aLeft + panel.x - CARD_TAB_L, A_TOP + panelGap(), g.Az + g.H / 2 - (panel.y + panel.h / 2), scrD);
       return !p.ok || p.x < 6 || p.x > lastW - 6 || p.y < 6 || p.y > lastH - 6;
     }
-    // 光源被拉到畫面外面了，或卡片抽出來（插回去）了：重新取景。
+    // 光源被拉到畫面外面了、卡片抽出來（插回去）了，或圖立起來（蓋回去）了：重新取景。
     //   使用者還沒自己動過鏡頭：照現在的預設視角重新取景。
-    //   自己動過鏡頭：保留他的方向和看的點，只把鏡頭往後退到光源剛好入鏡（卡片的進出不管，那是他自己看著拖的）。
+    //   自己動過鏡頭：保留他的方向和看的點，只把鏡頭往後退到光源（和立著的圖）剛好入鏡（卡片的進出不管，那是他自己看著拖的）。
     // once = true：這次重新取景做完以後不要再檢查一次（免得來回跳）。
     var lostV = new THREE.Vector3(), lostR = new THREE.Vector3(), lostU = new THREE.Vector3(), lostRel = new THREE.Vector3();
+    var lostPts = [];
     function reframeIfLost(once) {
-      if (!sized || drag || camAnim || !isSep() || !lightGroup.visible) return;
-      var lp = lightGroup.position, p = toScreen(lp.x, lp.y + LAMP_T, lp.z, scrC);
-      var lost = !p.ok || p.y < 10 || p.y > lastH - 10 || p.x < 0 || p.x > lastW;
+      if (!sized || drag || camAnim || !panel) return;
+      var sep = isSep() && lightGroup.visible, up = !panel.hidden && panel.face === 'stand';
+      if (!sep && !up && !framedStand) return;
+      // 一定要看得到的點：光源頂面的四個角、立著的圖的四個角
+      var n = 0, i, lost = false, p;
+      function need1(x, y, z) { if (!lostPts[n]) lostPts[n] = new THREE.Vector3(); lostPts[n++].set(x, y, z); }
+      if (sep) {
+        var lp = lightGroup.position, hw = stack.light.w / 2 + LAMP_BEZEL, hh = stack.light.h / 2 + LAMP_BEZEL;
+        p = toScreen(lp.x, lp.y + LAMP_T, lp.z, scrC);
+        if (!p.ok || p.y < 10 || p.y > lastH - 10 || p.x < 0 || p.x > lastW) lost = true;
+        for (i = 0; i < 4; i++) need1(lp.x + ((i & 1) ? hw : -hw), lp.y + LAMP_T + 6, lp.z + ((i & 2) ? hh : -hh));
+      }
+      if (up) {
+        var sc = standCorners(1);
+        for (i = 0; i < 4; i++) {
+          p = toScreen(sc[i].x, sc[i].y, sc[i].z, scrC);
+          if (!p.ok || p.y < 6 || p.y > lastH - 6 || p.x < 6 || p.x > lastW - 6) lost = true;
+          need1(sc[i].x, sc[i].y + ((i & 2) ? 8 : 0), sc[i].z);
+        }
+      }
       if (!userMoved) {
-        if (viewName === 'boardB') return;                     // 正面看 B 板本來就不框光源
-        if (lost || cardMoved()) setView(viewName, false, true, once);
+        if (viewName === 'boardB') return;                     // 正面看 B 板本來就不框光源和圖片
+        if (lost || cardMoved() || up !== framedStand) setView(viewName, false, true, once);
         return;
       }
-      if (!lost) return;
+      framedStand = up;
+      if (!lost || !n) return;
       killInertia();
       var tgt = controls.target, dist = camera.position.distanceTo(tgt);
       if (dist < 1) return;
       lostV.copy(camera.position).sub(tgt).multiplyScalar(1 / dist);
       lostR.set(1, 0, 0).applyQuaternion(camera.quaternion); lostU.set(0, 1, 0).applyQuaternion(camera.quaternion);
       var tv = Math.tan(camera.fov * Math.PI / 360), th = tv * camera.aspect, need = 0;
-      var hw = stack.light.w / 2 + LAMP_BEZEL, hh = stack.light.h / 2 + LAMP_BEZEL;
-      for (var i = 0; i < 4; i++) {
-        lostRel.set(lp.x + ((i & 1) ? hw : -hw), lp.y + LAMP_T + 6, lp.z + ((i & 2) ? hh : -hh)).sub(tgt);
+      for (i = 0; i < n; i++) {
+        lostRel.copy(lostPts[i]).sub(tgt);
         var fwd = lostRel.dot(lostV);
         need = Math.max(need, fwd + Math.abs(lostRel.dot(lostR)) / th, fwd + Math.abs(lostRel.dot(lostU)) / tv);
       }
@@ -2943,12 +2994,13 @@
     function keyTarget() {
       if (kbObj === 'block' && stack.block) return 'block';
       if (kbObj === 'light' && isSep()) return 'light';
+      if (standing()) return null;                             // 圖立著：鍵盤不移它，也不改去移別的東西
       if (filmShown() && !(panel.card && panel.card.locked)) return 'film';
       return isSep() ? 'light' : null;
     }
     // 鍵盤：方向鍵在板子上移動（照畫面的左右、遠近），Page Up／Page Down 調高低。加 Shift 一次 10 mm。
     function onKey(e) {
-      if (disposed || !panel || flipAnim || drag || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (disposed || !panel || drag || e.altKey || e.ctrlKey || e.metaKey) return;
       var step = e.shiftKey ? 10 : 1, dr = 0, df = 0, dg = 0;
       if (e.key === 'ArrowLeft') dr = -step; else if (e.key === 'ArrowRight') dr = step;
       else if (e.key === 'ArrowUp') df = step; else if (e.key === 'ArrowDown') df = -step;
@@ -3030,11 +3082,11 @@
       if (disposed) return;
       if (!p) { panel = null; placePanel(); requestRender(); return; }
       var first = !panel;
-      var face = p.face === 'up' ? 'up' : 'down';
+      var face = p.face === 'stand' || p.face === 'up' ? 'stand' : 'down';      // 舊的 'up'（正面朝上）當成立起來
       var prevFace = panel ? panel.face : null;
       var w = Math.max(1, +p.w || 1), h = Math.max(1, +p.h || 1);
       var kind = p.kind === 'film' ? 'film' : 'screen', hidden = !!p.hidden;
-      if (kind === 'film') face = 'down';                       // 透明片不翻面
+      if (hidden) face = 'down';                                // 沒有圖片：沒有東西可以立
       // 卡槽：卡片插到底、完全抽出時的左緣。沒有給（或不是透明片）就是可以自由平移的面板。
       var card = null;
       if (kind === 'film' && p.card && isFinite(p.card.xIn) && isFinite(p.card.xOut) && p.card.xIn > p.card.xOut) {
@@ -3045,7 +3097,7 @@
       if (drag && drag.obj === 'film' && ((hidden && !drag.rail) || (card && card.locked))) endDrag(false);      // 正在拖的卡片被收走了，或開始自己滑了
       if (drag && drag.obj === 'film' && panel) {
         // 拖曳中：位置以手上的為準，其他照收
-        p = { x: panel.x, y: panel.y, w: w, h: h, canvas: p.canvas, pixelated: p.pixelated, face: p.face, gap: panel.gap, texVersion: p.texVersion };
+        p = { x: panel.x, y: panel.y, w: w, h: h, canvas: p.canvas, pixelated: p.pixelated, face: p.face, stand: p.stand, gap: panel.gap, texVersion: p.texVersion };
       }
       var hsBefore = panel ? lightHs() : -1;
       if (w !== panelSize.w || h !== panelSize.h || kind !== panelSize.kind) { if (kind === 'film') buildFilm(w, h); else buildPanel(w, h); }
@@ -3058,21 +3110,14 @@
       var prevKind = panel ? panel.kind : null;
       panel = { x: +p.x || 0, y: +p.y || 0, w: w, h: h, face: face, gap: isFinite(p.gap) ? clamp(+p.gap, 0, GAP_MAX) : 1, texVersion: p.texVersion, kind: kind, hidden: hidden, card: card };
       if (card) panel.x = clamp(panel.x, card.xOut, card.xIn);
-      var target = face === 'up' ? 0 : Math.PI;
-      if (kind === 'film' || prevKind !== kind) {
-        flipAnim = null;
-        flipAngle = target;
-      } else if (first || prevFace === face) {
-        if (!flipAnim) flipAngle = target;
-      } else if (p.animate === false || reduceMotion || !firstRenderDone) {
-        flipAnim = null;
-        flipAngle = target;
-      } else {
-        flipAnim = { from: flipAngle, to: target, t0: now(), pull: flipAnim ? flipAnim.pull : flipPull() };
-      }
+      // 立到幾成：app 給了就照它（動畫的每一格）；沒給就照 face 直接擺好
+      standK = hidden ? 0 : (isFinite(p.stand) && p.stand !== null && p.stand !== undefined ? clamp(+p.stand, 0, 1) : (face === 'stand' ? 1 : 0));
+      if (standK > 0 && drag && drag.obj === 'film' && !drag.rail) endDrag(false);      // 正在拖的圖被立起來了
       placePanel();
       requestRender();
       if (hsBefore >= 0 && lightHs() !== hsBefore) reframeIfLost();
+      else if (first && face === 'stand') { if (sized && !userMoved) setView(viewName, true); }  // 一進來圖就是立著的（還原）：把它框進畫面
+      else if (!first && prevFace !== face) reframeIfLost();                                   // 立起來、蓋回去：一開始動就取景，鏡頭跟著圖一起動
       else if (!first && !(card && card.locked) && (wasLocked || !drag)) reframeIfLost();      // 卡片滑完了（或被按鈕抽出、插回）：要不要重新取景
     }
 
@@ -3235,7 +3280,7 @@
       setKeepOut: setKeepOut,
       setView: function (name) { if (!disposed) setView(name, false); },
       setLabels: function (on) { if (disposed) return; labelsOn = !!on; requestRender(); },
-      isFlipping: function () { return !!flipAnim; },
+      isFlipping: function () { return false; },
       getEye: getEye,
       resize: resize,
       dispose: dispose,
@@ -3249,7 +3294,10 @@
           return {
             mode: fiberMode, drawn: drawn ? drawn.length : 0, n: layout ? layout.n : 0, vertsPerFiber: vertsPerFiber,
             ringsPerFiber: ringsPerFiber, sidesPerRing: sidesPerRing,
-            frames: frames, lastRenderMs: lastRenderMs, flipAngle: flipAngle, flipping: !!flipAnim, camMoving: !!camAnim,
+            frames: frames, lastRenderMs: lastRenderMs, flipAngle: flipAngle, flipping: false, camMoving: !!camAnim,
+            // 立起來看圖：face = 要立成哪一種、stand = 現在立到幾成、corners = 現在四個角在世界座標的位置（下左、下右、上左、上右）
+            face: panel ? panel.face : null, standK: standK, standing: standing(),
+            standCorners: panel && !panel.hidden ? standCorners(standK).map(function (v) { return [v.x, v.y, v.z]; }) : null,
             gl2: isGL2, lowQuality: lowQ, tris: renderer.info.render.triangles, lines: renderer.info.render.lines, calls: renderer.info.render.calls,
             geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures, view: viewName, note: note.textContent,
             userMoved: userMoved, pitch: camPitch(), gap: panel ? gapNow() : null, panelY: panelGroup.position.y,
@@ -3280,7 +3328,7 @@
         },
         renderNow: function () { if (raf) { root.cancelAnimationFrame(raf); raf = 0; } render(); },
         setViewInstant: function (name) { setView(name, true); },
-        setFlipAngle: function (a) { flipAnim = null; flipAngle = a; placePanel(); requestRender(); },
+        setStand: function (k) { standK = clamp(+k || 0, 0, 1); placePanel(); requestRender(); },
         setCamera: function (px, py, pz, tx, ty, tz) {
           camAnim = null; userMoved = true;
           killInertia();
