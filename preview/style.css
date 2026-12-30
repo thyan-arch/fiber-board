@@ -1,0 +1,382 @@
+/* 光纖板模擬器：暗房裡的光學桌。
+   外框是鋁面板（隨亮／暗主題），舞台固定暗色，紅色取自暗房安全燈。 */
+
+:root {
+  color-scheme: light;
+  --plate: #dcdddc;        /* 控制欄 */
+  --plate-hi: #eeefee;     /* 按鍵、輸入框 */
+  --sheet: #f8f8f8;        /* 讀數與說明 */
+  --ink: #161719;
+  --ink-2: #4a4d50;
+  --line: #b4b6b6;
+  --edge: #7d8082;
+  --lamp: #b01f1a;         /* 安全燈紅：目前值、選取 */
+  --lamp-ink: #ffffff;
+  --mast: #a81d19;
+  --mast-ink: #ffffff;
+  --mast-line: #d9817c;
+  --thumb: #1d1f21;
+  --focus: #0b57c4;
+
+  /* 舞台：兩個主題都一樣 */
+  --stage: #0c0b0d;
+  --stage-board: #1a181b;
+  --stage-ink: #ece8e4;
+  --stage-ink-2: #aaa39f;
+  --stage-line: #3a3639;
+
+  --title: "LXGW Marker Gothic", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+  --text: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "Heiti TC", sans-serif;
+  --num: "B612", "Helvetica Neue", Arial, "Noto Sans TC", "PingFang TC", sans-serif; /* 駕駛艙儀表字型，數字等寬 */
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --plate: #262729; --plate-hi: #35373a; --sheet: #1b1c1e;
+    --ink: #eeeeec; --ink-2: #b3b5b6; --line: #45484b; --edge: #7b7f83;
+    --lamp: #f0685c; --lamp-ink: #1a0705;
+    --mast: #6d1512; --mast-ink: #fff3f1; --mast-line: #a9524d;
+    --thumb: #e4e4e2; --focus: #8ab8ff;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --plate: #262729; --plate-hi: #35373a; --sheet: #1b1c1e;
+  --ink: #eeeeec; --ink-2: #b3b5b6; --line: #45484b; --edge: #7b7f83;
+  --lamp: #f0685c; --lamp-ink: #1a0705;
+  --mast: #6d1512; --mast-ink: #fff3f1; --mast-line: #a9524d;
+  --thumb: #e4e4e2; --focus: #8ab8ff;
+}
+
+* { box-sizing: border-box; min-width: 0; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex; flex-direction: column;
+  background: var(--sheet); color: var(--ink);
+  font: 15px/1.6 var(--text);
+  overflow-x: clip;
+}
+h1, h2, h3, p, dl, dd, ul, figure, fieldset { margin: 0; padding: 0; border: 0; }
+h2, h3 { font-size: inherit; }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.stage :focus-visible, .mast :focus-visible { outline-color: #fff; }
+
+button, .file label, select, input[type="number"] {
+  min-height: 34px; padding: 4px 12px;
+  background: var(--plate-hi); border: 1px solid var(--edge); border-radius: 3px;
+}
+button, .file label { cursor: pointer; font-weight: 500; touch-action: manipulation; }
+button:hover, .file label:hover { border-color: var(--ink); }
+button:active { transform: translateY(1px); }
+:disabled { cursor: not-allowed; opacity: .45; }
+
+/* 上方銘牌 */
+.mast {
+  flex: none; display: flex; align-items: center; justify-content: space-between;
+  gap: 10px 32px; padding: 11px 20px;
+  background: var(--mast); color: var(--mast-ink);
+}
+.name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 18px; }
+h1 { font: 400 32px/1.15 var(--title); white-space: nowrap; }
+.presets { display: flex; flex: none; }
+.presets button {
+  background: transparent; border-color: var(--mast-line); border-radius: 0;
+  margin-left: -1px; min-height: 38px;
+}
+.presets button:first-child { border-radius: 3px 0 0 3px; }
+.presets button:last-child { border-radius: 0 3px 3px 0; }
+.presets button:hover { background: rgb(255 255 255 / .14); border-color: var(--mast-line); }
+.presets button[aria-pressed="true"] { background: var(--mast-ink); color: var(--mast); }
+
+/* 桌機：左控制欄，右舞台，各自捲動 */
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: 348px minmax(0, 1fr); }
+.rail { overflow-y: auto; background: var(--plate); border-right: 1px solid var(--edge); scroll-padding-top: 46px; }
+.bench { overflow-y: auto; display: flex; flex-direction: column; }
+
+/* 控制欄 */
+.jump {
+  position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: repeat(4, auto);
+  background: var(--plate); border-bottom: 1px solid var(--edge);
+}
+.jump a {
+  padding: 9px 2px; text-align: center; font-size: 14px; font-weight: 500;
+  color: var(--ink); text-decoration: none;
+}
+.jump a:hover { color: var(--lamp); text-decoration: underline; text-underline-offset: 5px; }
+.jump a:focus-visible { outline-offset: -3px; }
+.group + .group { border-top: 1px solid var(--edge); }
+summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; }
+summary::-webkit-details-marker { display: none; }
+summary::after {
+  content: ""; width: 9px; height: 9px; margin-right: 4px; flex: none;
+  border: solid var(--ink-2); border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+details[open] > summary::after { transform: translateY(4px) rotate(225deg); }
+.group summary { padding: 14px 20px 8px; }
+.group summary h2 { font: 400 21px/1.3 var(--title); }
+.group .body { display: grid; gap: 15px; padding: 4px 20px 24px; }
+
+.row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; }
+.row > label, .lab, legend { font-weight: 500; }
+.row > input[type="range"], .row > .hint, .marks, .wide > * { grid-column: 1 / -1; }
+.hint { font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+.hint.warn { color: var(--lamp); font-weight: 500; }
+.hint:empty { display: none; }
+.unit { font-size: 13px; color: var(--ink-2); }
+.val { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+output, input[type="number"], .reads b, .reads small span, #max-cols, #max-rows, #out-naAngle {
+  font-family: var(--num); font-variant-numeric: tabular-nums;
+}
+output { font-size: 16px; font-weight: 700; }
+input[type="number"] { width: 72px; min-height: 32px; padding: 2px 6px; text-align: right; font-size: 15px; }
+.row.is-off > label, .row.is-off .val { opacity: .5; }
+
+/* 滑桿：光學導軌上的滑座 */
+input[type="range"] {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 30px; margin: 0; cursor: pointer;
+  background:
+    linear-gradient(var(--ink-2), var(--ink-2)) 0 11px / 100% 2px no-repeat,
+    repeating-linear-gradient(90deg, var(--edge) 0 1px, transparent 1px calc((100% - 1px) / 20)) 0 17px / 100% 5px no-repeat;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 16px; height: 24px; border: 0; border-radius: 2px;
+  background: linear-gradient(90deg, transparent 7px, var(--lamp) 7px 9px, transparent 9px) , var(--thumb);
+  box-shadow: 0 0 0 2px var(--plate);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 16px; height: 24px; border: 0; border-radius: 2px;
+  background: linear-gradient(90deg, transparent 7px, var(--lamp) 7px 9px, transparent 9px), var(--thumb);
+  box-shadow: 0 0 0 2px var(--plate);
+}
+.marks { position: relative; height: 20px; margin: -4px 8px 0; font-size: 13px; line-height: 20px; color: var(--ink-2); }
+.marks span { position: absolute; left: calc(var(--at) * 100%); transform: translateX(-50%); white-space: nowrap; }
+.marks span:first-child { transform: translateX(-8px); }
+
+/* 二選一、三選一 */
+.keys { display: flex; }
+.seg { grid-template-columns: 1fr; }
+.seg legend { float: left; padding: 0; margin-bottom: 4px; }
+.keys input, .file input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.keys { position: relative; clear: both; }
+.keys label {
+  flex: 1; min-height: 34px; padding: 4px 6px; margin-left: -1px; text-align: center; cursor: pointer;
+  background: var(--plate-hi); border: 1px solid var(--edge);
+}
+.keys label:first-of-type { margin-left: 0; border-radius: 3px 0 0 3px; }
+.keys label:last-of-type { border-radius: 0 3px 3px 0; }
+.keys label:hover { border-color: var(--ink); }
+.keys input:checked + label { background: var(--ink); border-color: var(--ink); color: var(--plate-hi); font-weight: 700; box-shadow: inset 0 -3px var(--lamp); }
+.keys input:focus-visible + label, .file input:focus-visible + label { outline: 3px solid var(--focus); outline-offset: 2px; z-index: 1; }
+/* 選項的字比較長時，上下排 */
+.keys.stack { flex-direction: column; }
+.keys.stack label { margin: -1px 0 0; padding: 6px 12px; text-align: left; }
+.keys.stack label:first-of-type { margin-top: 0; border-radius: 3px 3px 0 0; }
+.keys.stack label:last-of-type { border-radius: 0 0 3px 3px; }
+.seg .hint { margin-top: 4px; }
+
+.check { grid-template-columns: 20px minmax(0, 1fr); gap: 0 10px; }
+.check input { width: 20px; height: 20px; margin: 0; accent-color: var(--lamp); cursor: pointer; }
+.check label { cursor: pointer; }
+.check .hint { grid-column: 2; }
+.act { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.act .hint { flex: 1 1 9em; }
+#row-panelPreset { grid-template-columns: 1fr; }
+select { width: 100%; }
+.size { grid-template-columns: auto 1fr auto 1fr auto; gap: 8px; }
+.size input { width: 100%; }
+
+/* 縮圖（按鈕由 images.js／app.js 產生：<button aria-pressed><canvas 或 img><span>名稱</span></button>） */
+.wide { gap: 6px; }
+#imgSel { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+#imgSel:empty { min-height: 176px; }
+#imgSel button { display: grid; gap: 3px; padding: 3px 3px 4px; min-height: 0; font-size: 13px; line-height: 1.35; }
+#imgSel canvas, #imgSel img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: #000; border-radius: 1px; }
+#imgSel button[aria-pressed="true"] { border-color: var(--lamp); box-shadow: 0 0 0 2px var(--lamp); font-weight: 700; }
+.file { position: relative; }
+.file label { display: grid; place-items: center; }
+
+/* 舞台（實驗區）：最上面一列是工具列（立體／平面圖、翻面、視角…），下面是立體畫面或兩塊板子的平面圖。
+   高度固定（不跟著下面判讀的字數變）：拖面板的時候畫面不能自己變大變小。
+   平面圖的兩塊板子共用同一組列（標題一列、畫布一列），標題的字多寡不同時，兩張畫布還是一樣高。 */
+.stage {
+  flex: none; height: calc(100% - 152px); min-height: 460px;
+  display: grid; grid-template-columns: minmax(0, 1fr) 92px minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); row-gap: 8px;
+  padding: 10px 20px 14px; background: var(--stage); color: var(--stage-ink);
+}
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.stagebar { grid-column: 1 / -1; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.stagebar .seg { display: block; flex: none; }
+.stagebar .keys { clear: none; }
+.stagebar .keys label { flex: none; padding: 4px 13px; background: transparent; border-color: #77706d; color: var(--stage-ink); white-space: nowrap; }
+.stagebar .keys label:hover { border-color: var(--stage-ink); }
+.stagebar .keys input:checked + label { background: var(--stage-ink); border-color: var(--stage-ink); color: var(--stage); }
+.stagebar .keys input:focus-visible + label { outline-color: #fff; }
+.stagebar button { white-space: nowrap; }
+.views { display: flex; flex: none; }
+.views button { margin-left: -1px; border-radius: 0; }
+.views button:first-child { margin-left: 0; border-radius: 3px 0 0 3px; }
+.views button:last-child { border-radius: 0 3px 3px 0; }
+.views button:hover, .views button[aria-pressed="true"] { position: relative; }
+.short { display: none; }
+#conesBtn { margin-left: auto; }
+.stagemsg { flex-basis: 100%; font-size: 13px; line-height: 1.45; color: #ffd48a; }
+/* 立體畫面：scene3d.js 會自己把 canvas、部件名稱和角落的說明放進 #stage3d */
+.port3d { grid-column: 1 / -1; grid-row: 2 / span 2; position: relative; min-height: 0; overflow: hidden; }
+#stage3d { position: absolute; inset: 0; background: var(--stage); }
+#stage3d canvas:focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
+.grabhint {
+  position: absolute; left: 8px; top: 40px; z-index: 2; max-width: calc(100% - 16px);
+  padding: 4px 14px; border-radius: 999px; background: rgb(255 217 138 / .95); color: #1a1408;
+  font-size: 14px; font-weight: 500; line-height: 1.5; white-space: nowrap; pointer-events: none;
+  transition: opacity .7s, visibility 0s .7s;
+}
+.grabhint.is-done { opacity: 0; visibility: hidden; }
+.stage[data-mode="3d"] .board, .stage[data-mode="3d"] .link { display: none; }
+.stage[data-mode="2d"] .port3d, .stage[data-mode="2d"] .views { display: none; }
+.board { grid-row: 2 / span 2; display: grid; grid-template-rows: subgrid; }
+@supports not (grid-template-rows: subgrid) {
+  .board { grid-template-rows: minmax(64px, auto) minmax(0, 1fr); row-gap: 8px; }
+}
+figcaption { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; align-content: start; gap: 2px 12px; }
+figcaption h2 { font-weight: 400; font-size: 16px; min-height: 36px; display: flex; align-items: baseline; flex-wrap: wrap; align-content: center; }
+figcaption h2 b { font: 400 22px/1.2 var(--title); margin-right: 10px; white-space: nowrap; }
+figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: var(--stage-ink-2); }
+.stage button { background: transparent; border-color: #77706d; color: var(--stage-ink); }
+.stage button:hover { border-color: var(--stage-ink); }
+.stage button:active, .stage button[aria-pressed="true"] { background: var(--stage-ink); color: var(--stage); }
+#compare { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; white-space: nowrap; }
+#panelMove, #panelFlip { white-space: nowrap; }
+#panelFlip { min-width: 6.6em; }
+.port { position: relative; min-height: 0; overflow: hidden; }
+/* 佔位：canvas 畫上去之後會蓋住它 */
+.port::before {
+  content: ""; position: absolute; inset: 0; margin: auto; height: 96%; aspect-ratio: 210 / 297;
+  max-width: 100%; background: var(--stage-board);
+}
+/* 手指直的滑動先留給頁面捲動；要拖面板或放大後平移時，由 app.js 改成 none */
+.port canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
+#boardA .port canvas { cursor: grab; }
+#boardA .port canvas:active, #boardB .port canvas:active { cursor: grabbing; }
+.board.is-drop .port, .port3d.is-drop { outline: 3px dashed var(--stage-ink); outline-offset: -6px; }
+.stagebar .keys input:disabled + label { opacity: .45; cursor: not-allowed; }
+.link { grid-row: 3; display: flex; flex-direction: column; gap: 14px; padding: 0 0 8px; }
+.link svg { flex: 1; min-height: 0; width: 100%; display: block; }
+.link path { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; opacity: .75; }
+.zoom { display: grid; gap: 6px; padding: 0 9px; }
+.zoom button { padding-inline: 4px; }
+
+/* 白話判讀：緊接在舞台下面，一進來就看得到 */
+.verdict {
+  flex: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 28px;
+  padding: 12px 20px 16px; background: var(--sheet); border-bottom: 2px solid var(--ink);
+  font-size: 15px; line-height: 1.55; font-weight: 500;
+}
+.verdict b { display: block; margin-bottom: 1px; font-size: 13px; font-weight: 700; color: var(--lamp); }
+/* 面板正面朝上時多出來的那一行：橫跨整列，排在三句判讀前面 */
+.verdict .face { grid-column: 1 / -1; padding: 8px 12px; border-left: 4px solid var(--lamp); background: var(--plate); }
+.verdict .face[hidden] { display: none; }
+
+/* 讀數與說明 */
+.sheet { flex: none; background: var(--sheet); padding: 0 20px 48px; }
+.main { display: grid; grid-template-columns: repeat(5, auto); justify-content: space-between; gap: 12px 20px; padding: 14px 0 16px; }
+.reads dt { font-size: 14px; color: var(--ink-2); }
+.main b { font-size: 30px; line-height: 1.25; font-weight: 700; letter-spacing: -.02em; }
+.main small { display: block; font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+.more { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 14px 24px; padding: 16px 0 4px; border-top: 1px solid var(--line); }
+.more b { font-size: 16px; }
+.more small { font-size: 13px; color: var(--ink-2); display: block; line-height: 1.4; }
+.cut { margin-top: 36px; }
+.cut h2, .how h2 { font: 400 26px/1.25 var(--title); }
+.cut p { margin: 4px 0 12px; }
+.cutport { position: relative; height: 400px; background: var(--stage); }
+.cutport canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.how { margin-top: 36px; border-top: 2px solid var(--ink); padding-top: 14px; }
+.cols { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 20px 48px; padding-top: 14px; }
+.how h3 { font-size: 17px; margin-bottom: 8px; }
+.how dt { font-weight: 700; }
+.how dd { margin-bottom: 12px; max-width: 42em; }
+.how ul { padding-left: 1.2em; margin-bottom: 24px; }
+.how li { margin-bottom: 6px; }
+.how section > p { margin-bottom: 10px; }
+
+@media (max-width: 1240px) {
+  .mast { flex-direction: column; align-items: stretch; }
+  .presets button { flex: 1; }
+}
+
+/* 平板與聊天側窗：整頁捲動，兩塊板子停在上方，邊調邊看 */
+@media (max-width: 1059px) {
+  html, body { height: auto; }
+  body { display: block; font-size: 16px; }
+  .mast { padding-inline: 16px; }
+  .presets { display: grid; grid-template-columns: repeat(4, 1fr); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .bench { display: contents; }
+  /* 立體畫面大約佔畫面一半高，上面是工具列。立體畫面裡手指是拿來轉鏡頭、拖面板的，要捲頁面請從它以外的地方滑。 */
+  .stage { order: 1; position: sticky; top: 0; z-index: 3; height: calc(50svh + 118px); min-height: 400px; max-height: calc(100svh - 72px); padding: 8px 16px 12px; grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1fr); }
+  .verdict { order: 1; padding-inline: 16px; grid-template-columns: minmax(0, 1fr); font-size: 16px; }
+  .rail { order: 2; overflow: visible; border: 0; }
+  .sheet { order: 3; position: relative; z-index: 4; padding-inline: 16px; }
+  .jump { display: none; }
+  figcaption h2 { min-height: 44px; }
+  .zoom { padding: 0 4px; }
+  .group { scroll-margin-top: calc(50svh + 124px); }
+  .group .body { padding-inline: 16px; }
+  .group summary { padding-inline: 16px; min-height: 52px; }
+  .how summary { min-height: 44px; }
+  button, .file label, select, .keys label, input[type="number"] { min-height: 44px; }
+  .keys label { padding-block: 9px; }
+  input[type="number"] { font-size: 16px; }
+  input[type="range"] { height: 44px; background-position: 0 18px, 0 24px; }
+  .check label { padding-block: 9px; }
+  .main { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .cols { grid-template-columns: minmax(0, 1fr); }
+}
+@media (min-width: 620px) and (max-width: 1059px) {
+  .rail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+}
+@media (min-width: 620px) and (max-width: 719px) { figcaption h2 span { display: none; } }
+/* 手機：兩塊板子左右並排、一起停在上方（A4 直放的板子本來就只佔畫面一半寬），下面一排是視角按鈕 */
+@media (max-width: 619px) {
+  .name p { font-size: 15px; }
+  .presets { grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .presets button, .presets button:first-child, .presets button:last-child { margin: 0; border-radius: 3px; padding-inline: 6px; }
+  .stage {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto;
+    column-gap: 10px; row-gap: 6px; padding: 6px 12px 8px; min-height: 400px;
+  }
+  .stagebar { gap: 6px; }
+  .stagebar button, .stagebar .keys label { padding-inline: 9px; font-size: 15px; }
+  .long { display: none; }
+  .short { display: inline; }
+  #panelFlip { min-width: 0; flex: 1 1 auto; }
+  #conesBtn { margin-left: 0; }
+  .views { order: 9; flex: 1 1 100%; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .views button { padding-inline: 2px; }
+  .port3d { grid-row: 2 / span 3; }
+  .grabhint { top: 34px; font-size: 13px; padding-inline: 11px; }
+  .link { grid-column: 1 / -1; grid-row: 4; padding: 0; }
+  .link svg { display: none; }
+  .zoom { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 0; }
+  .zoom button { padding-inline: 4px; }
+  figcaption { gap: 0 6px; }
+  figcaption h2 span { display: none; }
+  figcaption h2 b { margin-right: 0; }
+  figcaption button { padding-inline: 8px; font-size: 14px; }
+  .main { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .main div:last-child { grid-column: 1 / -1; }
+  .more { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cutport { height: 340px; }
+}
+/* 畫面很矮（手機橫拿）：實驗區不釘在上面，免得下面的控制項永遠捲不出來 */
+@media (max-width: 1059px) and (max-height: 520px) {
+  .stage { position: static; }
+  .group { scroll-margin-top: 8px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rail, .bench { scroll-behavior: smooth; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
