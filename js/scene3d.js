@@ -2751,8 +2751,8 @@
     // 鍵盤移動的是哪一樣：最後抓過的那一樣；它不在了（沒有圖片、擋光片收掉了）就換成還在的。
     function keyTarget() {
       if (kbObj === 'block' && stack.block) return 'block';
+      if (standing()) return null;                             // 圖（或燈箱）立著：鍵盤不移它，也不改去移別的東西
       if (kbObj === 'light' && isSep()) return 'light';
-      if (standing()) return null;                             // 圖立著：鍵盤不移它，也不改去移別的東西
       if (filmShown() && !(panel.card && panel.card.locked)) return 'film';
       return isSep() ? 'light' : null;
     }

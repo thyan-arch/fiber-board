@@ -634,6 +634,7 @@
           },
           // 光源被拖動：位置（左上角，板子座標）或離圖片的距離
           onLightMove: function (lx, ly) {
+            if (standUp() || stand.p > 0) return;            // 燈箱掀著的時候不能移
             state.lightCx = lx + state.lightW / 2;
             state.lightCy = ly + state.lightH / 2;
             clampLight();
@@ -641,6 +642,7 @@
             mark('sample');
           },
           onLightDist: function (d) {
+            if (standUp() || stand.p > 0) return;
             state.lightDist = clamp(Math.round(d), 0, LIGHT_MAX);
             if (d3.dragging) hintDone();
             mark('sample');
@@ -938,7 +940,7 @@
       var hf = blockHalf(), dx = b.x - bl.cx, dy = b.y - bl.cy;
       if (bl.shape === 'disc' ? dx * dx + dy * dy <= (hf.hw + pad) * (hf.hw + pad) : (Math.abs(dx) <= hf.hw + pad && Math.abs(dy) <= hf.hh + pad)) return 'block';
     }
-    var lr = separate() ? lightRect() : null, inLight = false;
+    var lr = separate() && !(standUp() || stand.p > 0) ? lightRect() : null, inLight = false;      // 燈箱掀著：光源不在板子上方，抓不到
     // 卡片抽出來了：它留在板子左緣的那一條，比光源的外框優先（光源的名牌還是抓得到光源）
     if (lr && state.cardIn < 0.05 && hitPanel(b) && !(b.y <= lr.y + 4 * pad)) return 'panel';
     if (lr) {
@@ -1228,8 +1230,7 @@
     attr('cardBtn', 'aria-label', cardText);
     text('cardBtn2', cardText);
     text('hint-card', !sep ? '' : (state.img === 'none' ? '卡槽現在是空的。按「插入圖片」，或在上面選一張圖。'
-      : (standUp() ? '圖片立在卡槽左邊。按「插入圖片」，它會躺下、插回卡槽。'
-        : (inNow ? '圖片插在卡槽裡，從左邊插進去。換一張圖，舊的會先抽出來。' : '圖片抽出來了，停在卡槽左邊外面。'))));
+      : (inNow ? '圖片插在卡槽裡，從左邊插進去。換一張圖，舊的會先抽出來。' : '圖片抽出來了，停在卡槽左邊外面，沒被光源照到，是暗的。插進去才會亮。')));
     text('panelCenter', sep ? '插到底' : '放回板子正中央');
     // 擋光片：工具列上那一顆和控制欄的勾選是同一個開關
     attr('blockBtn', 'aria-pressed', state.blockOn ? 'true' : 'false');
@@ -2279,7 +2280,6 @@
         if (state.panelFace === 'up') state.panelFace = 'stand';
         if (FACES.indexOf(state.panelFace) < 0 || !canStand()) state.panelFace = 'down';
         stand.p = standUp() ? 1 : 0; stand.ret = false;
-        if (standUp() && separate()) state.cardIn = 0;
       }
       if (patch.stageMode !== undefined) applyStageMode();
       if (patch.cols !== undefined && patch.wantCols === undefined) state.wantCols = patch.cols;
