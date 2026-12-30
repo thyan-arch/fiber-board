@@ -744,10 +744,11 @@
     var sepMode = scene.mode === 'separate', noFilm = sepMode && !scene.panel, bl = scene.block || null;
     if (noFilm) g = 4;                              // 沒有圖片：圓錐照比例畫 4 mm 高，再往上就省略
     var blockHigh = !!bl && (noFilm || bl.h > g);   // 擋光片在圖片上面：位置用示意的
-    var TOP = (sepMode ? 34 : 0) + (blockHigh ? 28 : 0);    // 最上面留給光源、擋光片的高度（px）
+    var TOP = (sepMode ? 52 : 0) + (blockHigh ? 28 : 0);    // 最上面留給光源、擋光片的高度（px）
     var diff = !!scene.diffuser, hd = diff ? scene.diffDist : 0;
     var SLAB = 3, STUB = 1.5;                       // 板厚以 3 mm 示意；光纖露出板子背面一小段
-    var zt = Math.round(h * 0.43), zb = Math.round(h * 0.45);
+    // 上半（A 板）、下半（B 板）各佔多少：光源和圖片分開時上面多了光源那幾條，上半多給一點
+    var zt = Math.round(h * (sepMode ? 0.5 : 0.43)), zb = Math.round(h * (sepMode ? 0.4 : 0.45));
     var coneShow = diff ? hd : Math.min(8, Math.max(2.5, g));
     var FOOT = diff ? 44 : 36;                      // 最下面留給描圖紙上的光斑條、說明和比例尺
     var s = Math.min(w / (3.6 * p), (zt - 30 - TOP) / (g + SLAB + STUB), (zb - FOOT) / (coneShow + SLAB + STUB));
@@ -784,8 +785,8 @@
       if (bl.shape === 'disc') { if (Math.abs(bdy) < bhw) { var ch = Math.sqrt(bhw * bhw - bdy * bdy); blSpan = spanOf(bl.cx - ch, bl.cx + ch, -1e9, 1e9); } }
       else blSpan = spanOf(bl.cx - bhw, bl.cx + bhw, bl.cy - bhh, bl.cy + bhh);
     }
-    var yLight = 12, yBlockHi = sepMode ? 46 : 12;  // 光源、（示意的）擋光片畫在哪一條
-    var yCone = sepMode ? yE - 12 : yE;             // 收光的圓錐畫到哪裡（分開模式：穿過圖片再往上一小段）
+    var yLight = 6, yBlockHi = sepMode ? 48 : 12;   // 光源、（示意的）擋光片畫在哪一條
+    var yCone = sepMode ? yE - 26 : yE;             // 收光的圓錐畫到哪裡（分開模式：穿過圖片再往上一小段）
     var liSpan = sepMode && scene.light ? spanOf(scene.light.x, scene.light.x + scene.light.w, scene.light.y, scene.light.y + scene.light.h) : null;
 
     // --- 面板 ---
@@ -859,7 +860,7 @@
     ctx.stroke();
 
     // --- 擋光片、光源 ---
-    var DARK = '#050506';
+    var DARK = '#34343a';                            // 擋光片的顏色（剖面圖的底是黑的，畫成深灰才看得出一片）
     function slab(span, y, hgt, fill, edge) {
       ctx.fillStyle = fill;
       ctx.fillRect(span[0], y, span[1] - span[0], hgt);
@@ -1006,7 +1007,7 @@
       var li = scene.light, hsT = li ? (li.hs < 10 ? fmt(li.hs, 1) : fmt(li.hs, 0)) : '';
       put(liSpan ? (narrow ? '光源　離光纖 ' + hsT + ' mm' : '光源　離光纖端面 ' + hsT + ' mm（高度是示意，中間省略）') : '這一排的上方沒有光源', 8, yLight + 21, 'left', '#ffe6a8');
       if (bl && blockHigh) put(blSpan ? '擋光片　離光纖端面 ' + fmt(bl.h, 1) + ' mm' + (narrow ? '' : '（高度是示意）') : '擋光片不在這一排的上方', w - 8, yBlockHi + 3, 'right');
-      if (!noFilm) put(covered ? '圖片（透明片）' : '這一排沒有被圖片蓋到', 8, yE - 14, 'left');
+      if (!noFilm) put(covered ? '圖片（透明片）' : '這一排沒有被圖片蓋到', 8, yE - 13, 'left');
       else put('沒有圖片：光直接照到光纖', 8, yE - 2, 'left');
     } else {
       put(!covered ? '這一排沒有被面板蓋到' : (faceUp ? (narrow ? '面板正面朝上，背面擋住光纖' : '發光面板（正面朝上，朝著光纖的是背面）') : '發光面板（發光面朝下）'), 8, yE - 7, 'left');
@@ -1015,7 +1016,7 @@
     // 間隙
     if (!noFilm) {
       if (g > 0) dimV(ctx, 14, yE, yA);
-      put('間隙 ' + fmt(g, 1) + ' mm', 24, Math.max(yE + 22, (yE + yA) / 2), 'left');
+      put((sepMode ? '圖片離端面 ' : '間隙 ') + fmt(g, 1) + ' mm', 24, Math.max(yE + 22, (yE + yA) / 2), 'left');
     }
     // 收光範圍
     var fpText = noFilm ? '收光的圓錐，往上一直張開到光源' : '收光範圍 ' + fmt(2 * (a + g * tanT), 1) + ' mm' + (midBlocked ? '（被背面擋住）' : '');

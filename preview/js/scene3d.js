@@ -726,7 +726,7 @@
       lampEdge: keep(new THREE.LineBasicMaterial({ color: 0xcfd2d8, transparent: true, opacity: 0.8 })),
       wire: keep(new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.7 })),
       // 擋光片：深色不透光；邊緣一圈淺色的線，暗房裡才看得到它在哪
-      block: keep(new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.7, metalness: 0.05, emissive: 0x08080a })),
+      block: keep(new THREE.MeshStandardMaterial({ color: 0x0c0c0e, roughness: 0.9, metalness: 0, emissive: 0x050506 })),
       blockEdge: keep(new THREE.LineBasicMaterial({ color: 0xa9abb3, transparent: true, opacity: 0.85 })),
       // A 板上表面：洞的貼圖，加上每根光纖端面實際收到的光（自發光貼圖）
       aTop: null,
@@ -743,7 +743,7 @@
       coneCap: keep(new THREE.MeshBasicMaterial({ color: 0xffce54, transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })),
       coneRing: keep(new THREE.LineBasicMaterial({ color: 0xffe2a0, transparent: true, opacity: 0.75, depthWrite: false, toneMapped: false })),
       // 畫到光源的大圓錐：圓錐面很淡；在光源上圈到的地方塗黃色；被擋光片擋掉的部分，在光源上塗深色、在擋光片底面塗橘色
-      tall: keep(new THREE.MeshBasicMaterial({ color: 0xffce54, transparent: true, opacity: 0.075, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, blending: THREE.AdditiveBlending })),
+      tall: keep(new THREE.MeshBasicMaterial({ color: 0xffce54, vertexColors: true, transparent: true, opacity: 0.058, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, blending: THREE.AdditiveBlending })),
       tallLit: keep(new THREE.MeshBasicMaterial({ color: 0xffb62e, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })),
       tallCut: keep(new THREE.MeshBasicMaterial({ color: 0x1c1206, transparent: true, opacity: 0.66, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })),
       tallHit: keep(new THREE.MeshBasicMaterial({ color: 0xff8a2a, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })),
@@ -1415,16 +1415,19 @@
     scene.add(tallGroup);
     var tallGeo = keep(new THREE.BufferGeometry()), tallLitGeo = keep(new THREE.BufferGeometry()), tallCutGeo = keep(new THREE.BufferGeometry());
     var tallHitGeo = keep(new THREE.BufferGeometry()), tallRingGeo = keep(new THREE.BufferGeometry());
-    var tallPos = new Float32Array(TALL_MAX * TALL_SEG * 2 * 3);
+    // 每個圓錐四圈頂點：光纖端面、擋光片的高度（兩圈，上下兩段各用一圈）、光源。
+    // 上半段（擋光片到光源）的亮度照「沒被擋掉的比例」調，整個被擋住就看不到。
+    var tallPos = new Float32Array(TALL_MAX * TALL_SEG * 4 * 3), tallCol = new Float32Array(TALL_MAX * TALL_SEG * 4 * 3);
     var tallLitPos = new Float32Array(POLY_CAP * 9), tallCutPos = new Float32Array(POLY_CAP * 9), tallHitPos = new Float32Array(POLY_CAP * 9);
     var tallRingPos = new Float32Array(TALL_MAX * 3 * TALL_SEG * 2 * 3);
     (function () {
       var ci = [], c, j, b, q;
-      for (c = 0; c < TALL_MAX; c++) {
-        b = c * TALL_SEG * 2;
+      for (c = 0; c < TALL_MAX; c++) for (var band = 0; band < 2; band++) {
+        b = c * TALL_SEG * 4 + band * 2 * TALL_SEG;
         for (j = 0; j < TALL_SEG; j++) { q = (j + 1) % TALL_SEG; ci.push(b + j, b + q, b + TALL_SEG + j, b + q, b + TALL_SEG + q, b + TALL_SEG + j); }
       }
       tallGeo.setAttribute('position', new THREE.BufferAttribute(tallPos, 3).setUsage(THREE.DynamicDrawUsage)); tallGeo.setIndex(ci);
+      tallGeo.setAttribute('color', new THREE.BufferAttribute(tallCol, 3).setUsage(THREE.DynamicDrawUsage));
       tallLitGeo.setAttribute('position', new THREE.BufferAttribute(tallLitPos, 3).setUsage(THREE.DynamicDrawUsage));
       tallCutGeo.setAttribute('position', new THREE.BufferAttribute(tallCutPos, 3).setUsage(THREE.DynamicDrawUsage));
       tallHitGeo.setAttribute('position', new THREE.BufferAttribute(tallHitPos, 3).setUsage(THREE.DynamicDrawUsage));
@@ -1492,17 +1495,17 @@
       tall.fill = []; tall.cut = [];
       for (i = 0; i < N; i++) {
         var cx = g.aLeft + layout.x[list[i]], cz = g.Az + g.H / 2 - layout.y[list[i]];
-        o = i * TALL_SEG * 2 * 3;
-        for (j = 0; j < TALL_SEG; j++, o += 3) { var c0 = Math.cos(2 * Math.PI * j / TALL_SEG), s0 = Math.sin(2 * Math.PI * j / TALL_SEG); tallPos[o] = cx + a * c0; tallPos[o + 1] = yb; tallPos[o + 2] = cz + a * s0; }
-        for (j = 0; j < TALL_SEG; j++, o += 3) { var c1 = Math.cos(2 * Math.PI * j / TALL_SEG), s1 = Math.sin(2 * Math.PI * j / TALL_SEG); tallPos[o] = cx + RL * c1; tallPos[o + 1] = yl; tallPos[o + 2] = cz + RL * s1; }
         var circ = circlePoly(cx, cz, RL, TALL_SEG), lit = clipConvex(circ, lampPoly), full = polyArea(circ);
         if (lit.length) nLit = fanInto(tallLitPos, nLit, lit, yl);
         nRing = ringInto(tallRingPos, nRing, cx, cz, RL, yl);
-        var cutA = 0;
+        var cutA = 0, pass = 1, yMid = (yb + yl) / 2, rMid = (a + RL) / 2;
         if (blockPoly) {
           var hitP = clipConvex(circlePoly(cx, cz, Rb, TALL_SEG), blockPoly);
-          nRing = ringInto(tallRingPos, nRing, cx, cz, Rb, ybk);
           if (hitP.length) {
+            // 這根的圓錐碰到擋光片：在擋光片的高度圈出圓錐的截面，被擋到的那一塊塗橘色
+            yMid = ybk; rMid = Rb;
+            pass = clamp(1 - polyArea(hitP) / (Math.PI * Rb * Rb), 0, 1);
+            nRing = ringInto(tallRingPos, nRing, cx, cz, Rb, ybk);
             nHit = fanInto(tallHitPos, nHit, hitP, ybk);
             // 投影到光源的高度：以這根光纖為中心放大 RL ÷ Rb 倍
             var kx = RL / Rb, proj = [];
@@ -1513,8 +1516,16 @@
         }
         if (filmShown() && gapNow() > 0.5 && panel.face !== 'up') nRing = ringInto(tallRingPos, nRing, cx, cz, a + gapNow() * tanT, A_TOP + panelGap() - 0.1);
         tall.fill.push(full > 0 ? polyArea(lit) / full : 0); tall.cut.push(full > 0 ? cutA / full : 0);
+        // 圓錐面：端面 → 擋光片的高度（沒碰到擋光片就取中間）→ 光源。上半段的亮度 = 沒被擋掉的比例。
+        var rr = [a, rMid, rMid, RL], yy = [yb, yMid, yMid, yl], kk = [1, 1, pass, pass];
+        o = i * TALL_SEG * 4 * 3;
+        for (var ring = 0; ring < 4; ring++) for (j = 0; j < TALL_SEG; j++, o += 3) {
+          var ang = 2 * Math.PI * j / TALL_SEG;
+          tallPos[o] = cx + rr[ring] * Math.cos(ang); tallPos[o + 1] = yy[ring]; tallPos[o + 2] = cz + rr[ring] * Math.sin(ang);
+          tallCol[o] = tallCol[o + 1] = tallCol[o + 2] = kk[ring];
+        }
       }
-      tallGeo.attributes.position.needsUpdate = true; tallGeo.setDrawRange(0, N * TALL_SEG * 6);
+      tallGeo.attributes.position.needsUpdate = true; tallGeo.attributes.color.needsUpdate = true; tallGeo.setDrawRange(0, N * TALL_SEG * 12);
       tallLitGeo.attributes.position.needsUpdate = true; tallLitGeo.setDrawRange(0, nLit);
       tallCutGeo.attributes.position.needsUpdate = true; tallCutGeo.setDrawRange(0, nCut);
       tallHitGeo.attributes.position.needsUpdate = true; tallHitGeo.setDrawRange(0, nHit);
