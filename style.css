@@ -58,6 +58,7 @@ body {
 }
 h1, h2, h3, p, dl, dd, ul, figure, fieldset { margin: 0; padding: 0; border: 0; }
 h2, h3 { font-size: inherit; }
+[hidden] { display: none !important; }
 button, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .stage :focus-visible, .mast :focus-visible { outline-color: #fff; }
@@ -91,16 +92,16 @@ h1 { font: 400 32px/1.15 var(--title); white-space: nowrap; }
 
 /* 桌機：左控制欄，右舞台，各自捲動 */
 main { flex: 1; min-height: 0; display: grid; grid-template-columns: 348px minmax(0, 1fr); }
-.rail { overflow-y: auto; background: var(--plate); border-right: 1px solid var(--edge); scroll-padding-top: 46px; }
-.bench { overflow-y: auto; display: flex; flex-direction: column; }
+.rail { position: relative; overflow-y: auto; background: var(--plate); border-right: 1px solid var(--edge); scroll-padding-top: 46px; }
+.bench { position: relative; overflow-y: auto; display: flex; flex-direction: column; }
 
 /* 控制欄 */
 .jump {
-  position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: repeat(4, auto);
+  position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: repeat(6, auto);
   background: var(--plate); border-bottom: 1px solid var(--edge);
 }
 .jump a {
-  padding: 9px 2px; text-align: center; font-size: 14px; font-weight: 500;
+  padding: 9px 1px; text-align: center; font-size: 14px; font-weight: 500; white-space: nowrap;
   color: var(--ink); text-decoration: none;
 }
 .jump a:hover { color: var(--lamp); text-decoration: underline; text-underline-offset: 5px; }
@@ -130,7 +131,14 @@ output, input[type="number"], .reads b, .reads small span, #max-cols, #max-rows,
 }
 output { font-size: 16px; font-weight: 700; }
 input[type="number"] { width: 72px; min-height: 32px; padding: 2px 6px; text-align: right; font-size: 15px; }
-.row.is-off > label, .row.is-off .val { opacity: .5; }
+.row.is-off > label, .row.is-off .val, .row.is-off > legend { opacity: .5; }
+/* 一組裡面的小標題（光源／圖片／擋光片） */
+.subh {
+  scroll-margin-top: 46px;
+  margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--line);
+  font: 400 17px/1.3 var(--title); color: var(--lamp);
+}
+.row.sep { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--line); }
 
 /* 滑桿：光學導軌上的滑座 */
 input[type="range"] {
@@ -168,6 +176,7 @@ input[type="range"]::-moz-range-thumb {
 .keys label:hover { border-color: var(--ink); }
 .keys input:checked + label { background: var(--ink); border-color: var(--ink); color: var(--plate-hi); font-weight: 700; box-shadow: inset 0 -3px var(--lamp); }
 .keys input:focus-visible + label, .file input:focus-visible + label { outline: 3px solid var(--focus); outline-offset: 2px; z-index: 1; }
+.keys input:disabled + label { opacity: .45; cursor: not-allowed; }
 /* 選項的字比較長時，上下排 */
 .keys.stack { flex-direction: column; }
 .keys.stack label { margin: -1px 0 0; padding: 6px 12px; text-align: left; }
@@ -196,13 +205,50 @@ select { width: 100%; }
 .file { position: relative; }
 .file label { display: grid; place-items: center; }
 
-/* 舞台：兩塊板子共用同一組列（標題一列、畫布一列），標題的字多寡不同時，兩張畫布還是一樣高 */
+/* 舞台（實驗區）：最上面一列是工具列（立體／平面圖、視角、抽出圖片、立起來看圖…），下面是立體畫面或兩塊板子的平面圖。
+   高度固定（不跟著下面判讀的字數變）：拖面板的時候畫面不能自己變大變小。下面留 174 px 給白話判讀（四欄、最多五行）。
+   平面圖的兩塊板子共用同一組列（標題一列、畫布一列），標題的字多寡不同時，兩張畫布還是一樣高。 */
 .stage {
-  flex: none; height: calc(100% - 132px); min-height: 440px;
-  display: grid; grid-template-columns: minmax(0, 1fr) 92px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); row-gap: 8px;
-  padding: 12px 20px 16px; background: var(--stage); color: var(--stage-ink);
+  flex: none; height: calc(100% - 174px); min-height: 460px;
+  display: grid; grid-template-columns: minmax(0, 1fr) 92px minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); row-gap: 8px;
+  padding: 10px 20px 14px; background: var(--stage); color: var(--stage-ink);
 }
-.board { grid-row: 1 / span 2; display: grid; grid-template-rows: subgrid; }
+/* 圖片立起來看的時候（光源和圖片分開、判讀四欄），判讀最前面多一行：實驗區讓出那一行的高度，下面才不會被切掉。
+   只在按「立起來看圖／蓋回去」的那一刻變，拖東西的時候不會變。 */
+@media (min-width: 1060px) {
+  .stage[data-stand="1"] { height: calc(100% - 216px); }
+}
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.stagebar { grid-column: 1 / -1; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.stagebar .seg { display: block; flex: none; }
+.stagebar .keys { clear: none; }
+.stagebar .keys label { flex: none; padding: 4px 13px; background: transparent; border-color: #77706d; color: var(--stage-ink); white-space: nowrap; }
+.stagebar .keys label:hover { border-color: var(--stage-ink); }
+.stagebar .keys input:checked + label { background: var(--stage-ink); border-color: var(--stage-ink); color: var(--stage); }
+.stagebar .keys input:focus-visible + label { outline-color: #fff; }
+.stagebar button { white-space: nowrap; padding-inline: 10px; }
+.views { display: flex; flex: none; }
+.views button { margin-left: -1px; border-radius: 0; }
+.views button:first-child { margin-left: 0; border-radius: 3px 0 0 3px; }
+.views button:last-child { border-radius: 0 3px 3px 0; }
+.views button:hover, .views button[aria-pressed="true"] { position: relative; }
+.short { display: none; }
+#compare { margin-left: auto; }
+.stagemsg { flex-basis: 100%; font-size: 13px; line-height: 1.45; color: #ffd48a; }
+/* 立體畫面：scene3d.js 會自己把 canvas、部件名稱和角落的說明放進 #stage3d */
+.port3d { grid-column: 1 / -1; grid-row: 2 / span 2; position: relative; min-height: 0; overflow: hidden; }
+#stage3d { position: absolute; inset: 0; background: var(--stage); }
+#stage3d canvas:focus-visible { outline: 3px solid #fff; outline-offset: -3px; }
+.grabhint {
+  position: absolute; right: 8px; bottom: 8px; z-index: 2; max-width: calc(100% - 16px);
+  padding: 4px 14px; border-radius: 999px; background: rgb(255 217 138 / .95); color: #1a1408;
+  font-size: 14px; font-weight: 500; line-height: 1.5; white-space: nowrap; pointer-events: none;
+  transition: opacity .7s, visibility 0s .7s;
+}
+.grabhint.is-done { opacity: 0; visibility: hidden; }
+.stage[data-mode="3d"] .board, .stage[data-mode="3d"] .link { display: none; }
+.stage[data-mode="2d"] .port3d, .stage[data-mode="2d"] .views { display: none; }
+.board { grid-row: 2 / span 2; display: grid; grid-template-rows: subgrid; }
 @supports not (grid-template-rows: subgrid) {
   .board { grid-template-rows: minmax(64px, auto) minmax(0, 1fr); row-gap: 8px; }
 }
@@ -215,6 +261,7 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
 .stage button:active, .stage button[aria-pressed="true"] { background: var(--stage-ink); color: var(--stage); }
 #compare { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; white-space: nowrap; }
 #panelMove, #panelFlip { white-space: nowrap; }
+#panelFlip { min-width: 6.4em; }      /* 「立起來看圖」和「蓋回去」一樣寬，按下去旁邊的按鈕才不會跳 */
 .port { position: relative; min-height: 0; overflow: hidden; }
 /* 佔位：canvas 畫上去之後會蓋住它 */
 .port::before {
@@ -225,8 +272,9 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
 .port canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
 #boardA .port canvas { cursor: grab; }
 #boardA .port canvas:active, #boardB .port canvas:active { cursor: grabbing; }
-.board.is-drop .port { outline: 3px dashed var(--stage-ink); outline-offset: -6px; }
-.link { grid-row: 2; display: flex; flex-direction: column; gap: 14px; padding: 0 0 8px; }
+.board.is-drop .port, .port3d.is-drop { outline: 3px dashed var(--stage-ink); outline-offset: -6px; }
+.stagebar .keys input:disabled + label { opacity: .45; cursor: not-allowed; }
+.link { grid-row: 3; display: flex; flex-direction: column; gap: 14px; padding: 0 0 8px; }
 .link svg { flex: 1; min-height: 0; width: 100%; display: block; }
 .link path { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; opacity: .75; }
 .zoom { display: grid; gap: 6px; padding: 0 9px; }
@@ -238,9 +286,11 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
   padding: 12px 20px 16px; background: var(--sheet); border-bottom: 2px solid var(--ink);
   font-size: 15px; line-height: 1.55; font-weight: 500;
 }
+.verdict[data-cols="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 22px; font-size: 14px; }
 .verdict b { display: block; margin-bottom: 1px; font-size: 13px; font-weight: 700; color: var(--lamp); }
-/* 面板正面朝上時多出來的那一行：橫跨整列，排在三句判讀前面 */
-.verdict .face { grid-column: 1 / -1; padding: 8px 12px; border-left: 4px solid var(--lamp); background: var(--plate); }
+/* 立起來看圖時多出來的那一行：橫跨整列，排在其他判讀前面 */
+.verdict .face { grid-column: 1 / -1; padding: 5px 12px; border-left: 4px solid var(--lamp); background: var(--plate); }
+.verdict .face b { display: inline; margin: 0 10px 0 0; }
 .verdict .face[hidden] { display: none; }
 
 /* 讀數與說明 */
@@ -266,9 +316,19 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
 .how li { margin-bottom: 6px; }
 .how section > p { margin-bottom: 10px; }
 
+/* 視窗不夠寬：視角按鈕改用短的名稱（整體／上面／側面／B 板／背面），工具列才排得成一列 */
+@media (max-width: 1349px) {
+  .views .long { display: none; }
+  .views .short { display: inline; }
+}
 @media (max-width: 1240px) {
   .mast { flex-direction: column; align-items: stretch; }
   .presets button { flex: 1; }
+  /* 判讀的四欄變窄、行數變多：多留一點高度給它，最後一句才不會被切掉 */
+  .stage { height: calc(100% - 236px); }
+}
+@media (min-width: 1060px) and (max-width: 1240px) {
+  .stage[data-stand="1"] { height: calc(100% - 300px); }
 }
 
 /* 平板與聊天側窗：整頁捲動，兩塊板子停在上方，邊調邊看 */
@@ -276,17 +336,18 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
   html, body { height: auto; }
   body { display: block; font-size: 16px; }
   .mast { padding-inline: 16px; }
-  .presets { display: grid; grid-template-columns: repeat(4, 1fr); }
+  .presets { display: grid; grid-template-columns: repeat(2, 1fr); }
   main { display: grid; grid-template-columns: minmax(0, 1fr); }
   .bench { display: contents; }
-  .stage { order: 1; position: sticky; top: 0; z-index: 3; height: 52svh; min-height: 320px; padding: 8px 16px 12px; grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1fr); }
-  .verdict { order: 1; padding-inline: 16px; grid-template-columns: minmax(0, 1fr); font-size: 16px; }
+  /* 立體畫面大約佔畫面一半高，上面是工具列。立體畫面裡手指是拿來轉鏡頭、拖面板的，要捲頁面請從它以外的地方滑。 */
+  .stage { order: 1; position: sticky; top: 0; z-index: 3; height: calc(50svh + 118px); min-height: 400px; max-height: calc(100svh - 72px); padding: 8px 16px 12px; grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1fr); }
+  .verdict, .verdict[data-cols="4"] { order: 1; padding-inline: 16px; grid-template-columns: minmax(0, 1fr); font-size: 16px; }
   .rail { order: 2; overflow: visible; border: 0; }
   .sheet { order: 3; position: relative; z-index: 4; padding-inline: 16px; }
   .jump { display: none; }
   figcaption h2 { min-height: 44px; }
   .zoom { padding: 0 4px; }
-  .group { scroll-margin-top: 53svh; }
+  .group { scroll-margin-top: calc(50svh + 124px); }
   .group .body { padding-inline: 16px; }
   .group summary { padding-inline: 16px; min-height: 52px; }
   .how summary { min-height: 44px; }
@@ -305,13 +366,25 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
 /* 手機：兩塊板子左右並排、一起停在上方（A4 直放的板子本來就只佔畫面一半寬），下面一排是視角按鈕 */
 @media (max-width: 619px) {
   .name p { font-size: 15px; }
-  .presets { grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .presets { gap: 6px; }
+  .presets button { min-height: 44px; }
   .presets button, .presets button:first-child, .presets button:last-child { margin: 0; border-radius: 3px; padding-inline: 6px; }
   .stage {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto;
-    column-gap: 10px; row-gap: 6px; padding: 4px 12px 8px; min-height: 340px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto;
+    column-gap: 10px; row-gap: 6px; padding: 6px 12px 8px; min-height: 400px;
   }
-  .link { grid-column: 1 / -1; grid-row: 3; padding: 0; }
+  .stagebar { gap: 5px; }
+  /* 第一列要放得下：立體／平面圖、抽出、看圖、擋光片、比對 */
+  .stagebar button, .stagebar .keys label { padding-inline: 6px; font-size: 15px; min-width: 44px; }
+  .long { display: none; }
+  .short { display: inline; }
+  #panelFlip { min-width: 44px; }
+  #compare { margin-left: 0; }
+  .views { order: 9; flex: 1 1 100%; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .views button { padding-inline: 2px; }
+  .port3d { grid-row: 2 / span 3; }
+  .grabhint { right: auto; left: 8px; bottom: auto; top: 54px; font-size: 13px; padding-inline: 11px; }
+  .link { grid-column: 1 / -1; grid-row: 4; padding: 0; }
   .link svg { display: none; }
   .zoom { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); padding: 0; }
   .zoom button { padding-inline: 4px; }
@@ -323,6 +396,11 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
   .main div:last-child { grid-column: 1 / -1; }
   .more { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cutport { height: 340px; }
+}
+/* 畫面很矮（手機橫拿）：實驗區不釘在上面，免得下面的控制項永遠捲不出來 */
+@media (max-width: 1059px) and (max-height: 520px) {
+  .stage { position: static; }
+  .group { scroll-margin-top: 8px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .rail, .bench { scroll-behavior: smooth; }

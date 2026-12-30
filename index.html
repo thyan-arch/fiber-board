@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>光纖板模擬器</title>
-<meta name="claude:search" content="光纖板模擬器：兩塊 A4 大小的板子用光纖一根一根接起來，把手機、平板或發光板這類發光面板翻面蓋在 A 板上，看 B 板會亮出什麼圖。可以調光纖的根數、直徑、長度、排列和接法，換圖片或上傳自己的圖，改面板距離、描圖紙和環境亮度，並讀出亮度、清楚程度和光纖總長。畫面是暗房裡兩塊並排的發光板子，旁邊是儀器面板式的滑桿。也可以當光纖傳像、光纖畫、導光教具的物理模擬。">
+<meta name="claude:search" content="光纖板模擬器：兩塊 A4 大小的板子用光纖一根一根接起來，A 板上方放光源、圖片（透明片）和擋光片，看 B 板會亮出什麼圖、什麼影子。光源、圖片、擋光片是三個分開的東西：圖片是一張卡片，從左邊插進光源下方的卡槽，可以抽出來換一張，也可以立起來面對你、看看這張圖長什麼樣子；也可以換成手機螢幕朝下蓋上去。可以調光纖的根數、直徑、長度、排列和接法，換圖片或上傳自己的圖，改距離、描圖紙和環境亮度，並讀出亮度、清楚程度和光纖總長。畫面是暗房裡可以轉動的立體實驗桌：抓著光源、圖片或擋光片就能拖，從側面看可以拉高拉低，看 B 板怎麼變糊、影子怎麼變淡；也可以切成兩塊板子並排的平面圖。旁邊是儀器面板式的滑桿。可以當光纖傳像、影子實驗、導光教具的物理模擬。">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,20 +14,18 @@
 <header class="mast">
   <div class="name">
     <h1>光纖板模擬器</h1>
-    <p>把發光面板翻面蓋在 A 板上，看光纖會在 B 板亮出什麼。</p>
+    <p id="tagline">光源照過圖片，進到 A 板的光纖，看 B 板會亮出什麼。</p>
   </div>
   <div class="presets" role="group" aria-label="一按就設好一整組">
     <button type="button" id="preset-default">40 × 40 根</button>
-    <button type="button" id="preset-full">排滿 1 mm 光纖</button>
-    <button type="button" id="preset-sparse">只有 12 × 17 根</button>
-    <button type="button" id="preset-scramble">亂接的光纖束</button>
+    <button type="button" id="preset-shadow">影子實驗</button>
   </div>
 </header>
 
 <main>
   <form class="rail" id="controls" aria-label="控制項" onsubmit="return false">
     <nav class="jump" aria-label="跳到控制項">
-      <a href="#grp-board">光纖板</a><a href="#grp-panel">面板</a><a href="#grp-view">怎麼看</a><a href="#grp-error">誤差</a>
+      <a href="#grp-board">光纖板</a><a href="#grp-panel">光源</a><a href="#subh-image">圖片</a><a href="#subh-block">擋光片</a><a href="#grp-view">怎麼看</a><a href="#grp-error">誤差</a>
     </nav>
       <details class="group" id="grp-board" open>
         <summary><h2>光纖板</h2></summary>
@@ -81,6 +79,12 @@
           <span class="val"><output id="out-fiberLen" for="fiberLen">0.50</output><span class="unit">m</span></span>
           <input type="range" id="fiberLen" min="0" max="29" step="1" value="8" aria-valuetext="0.50 公尺">
         </div>
+        <div class="row" id="row-mixDeg">
+          <label for="mixDeg">光纖把光的角度攪亂多少</label>
+          <span class="val"><output id="out-mixDeg" for="mixDeg">6</output><span class="unit">°</span></span>
+          <input type="range" id="mixDeg" min="0" max="30" step="1" value="6" aria-describedby="hint-mixDeg">
+          <p class="hint" id="hint-mixDeg">短光纖會保住光線斜的角度。0 是完全保留，30 幾乎全部攪勻。直的、端面磨平的短光纖只有一兩度；手工切的端面、彎著接的光纖大約 5–10°。這是估計值，只影響直接看端面的畫面。</p>
+        </div>
         <div class="row" id="row-margin">
           <label for="margin">板邊留白</label>
           <span class="val"><output id="out-margin" for="margin">10</output><span class="unit">mm</span></span>
@@ -89,42 +93,74 @@
         </div>
       </details>
       <details class="group" id="grp-panel" open>
-        <summary><h2>發光面板</h2></summary>
+        <summary><h2>光源與圖片</h2></summary>
         <div class="body">
-        <fieldset class="row seg" id="panelFace">
-          <legend>面板朝哪一面</legend>
+        <fieldset class="row seg" id="lightMode">
+          <legend>光源和圖片</legend>
           <div class="keys">
-            <input type="radio" name="panelFace" id="panelFace-up" value="up" aria-describedby="hint-panelFace"><label for="panelFace-up">正面朝上</label>
-            <input type="radio" name="panelFace" id="panelFace-down" value="down" checked aria-describedby="hint-panelFace"><label for="panelFace-down">翻過去蓋上</label>
+            <input type="radio" name="lightMode" id="lightMode-separate" value="separate" checked aria-describedby="hint-lightMode"><label for="lightMode-separate">分開</label>
+            <input type="radio" name="lightMode" id="lightMode-screen" value="screen" aria-describedby="hint-lightMode"><label for="lightMode-screen">合在一起（螢幕）</label>
           </div>
-          <p class="hint" id="hint-panelFace">發光的那一面朝下，蓋在 A 板上，光纖收得到螢幕的光。</p>
+          <p class="hint" id="hint-lightMode">光源在上面往下照，圖片是一張透明片，插在光源下方的卡槽裡。中間還可以放擋光片。</p>
         </fieldset>
+
+        <h3 class="subh" id="subh-light">光源</h3>
+        <div class="row" id="row-lightDist">
+          <label for="lightDist" id="lab-lightDist">光源離圖片多遠</label>
+          <span class="val"><output id="out-lightDist" for="lightDist">150</output><span class="unit">mm</span></span>
+          <input type="range" id="lightDist" min="0" max="300" step="1" value="150" aria-describedby="hint-lightDist">
+          <p class="hint" id="hint-lightDist">光源現在離光纖端面 151 mm。離得越遠，板子四周收到的光越少。</p>
+        </div>
+        <div class="row size" id="row-lightSize">
+          <label for="lightW">寬</label><input type="number" id="lightW" min="20" max="400" step="1" value="210" inputmode="numeric" aria-label="光源的寬">
+          <label for="lightH">高</label><input type="number" id="lightH" min="20" max="400" step="1" value="297" inputmode="numeric" aria-label="光源的高">
+          <span class="unit">mm</span>
+        </div>
+        <div class="row act" id="row-lightCenter">
+          <button type="button" id="lightCenter">放回板子正上方</button>
+        </div>
+        <div class="row" id="row-panelNits">
+          <label for="panelNits" id="lab-panelNits">光源亮度</label>
+          <span class="val"><output id="out-panelNits" for="panelNits">400</output><span class="unit">nits</span></span>
+          <input type="range" id="panelNits" min="100" max="1000" step="50" value="400" aria-describedby="hint-panelNits">
+          <p class="hint" id="hint-panelNits">nits 是亮度的單位。手機手動開到最亮約 500 到 1000，自動亮度在室內常常只有 100 到 300。</p>
+        </div>
+
+        <h3 class="subh" id="subh-image">圖片</h3>
         <div class="row wide">
-          <span class="lab" id="lab-imgSel">圖片</span>
+          <span class="lab vh" id="lab-imgSel">選一張圖片</span>
           <div id="imgSel" role="group" aria-labelledby="lab-imgSel"></div>
           <div class="file">
             <input type="file" id="imgFile" accept="image/*" aria-describedby="hint-imgFile"><label for="imgFile">上傳自己的圖片</label>
           </div>
-          <p class="hint" id="hint-imgFile">圖片只留在這台裝置上。用電腦時，也可以把圖片檔拖進 A 板。</p>
+          <p class="hint" id="hint-imgFile">圖片只留在這台裝置上。用電腦時，也可以把圖片檔拖進實驗區。</p>
           <p class="hint warn" id="msg-image" role="status"></p>
         </div>
+        <div class="row act" id="row-card">
+          <button type="button" id="cardBtn2">抽出圖片</button>
+          <p class="hint" id="hint-card">圖片插在卡槽裡，從左邊插進去。換一張圖，舊的會先抽出來。</p>
+        </div>
+        <div class="row act" id="row-stand">
+          <button type="button" id="panelFlip2" aria-describedby="hint-panelFace">立起來看圖</button>
+          <p class="hint" id="hint-panelFace">把圖片抽出卡槽、立起來，正面朝著你，看看這張圖長什麼樣子。</p>
+        </div>
         <div class="row" id="row-panelPreset">
-          <label for="panelPreset">面板大小</label>
+          <label for="panelPreset" id="lab-panelPreset">圖片大小</label>
           <select id="panelPreset">
             <option value="phone">手機 68 × 147 mm</option>
             <option value="tablet">平板 160 × 230 mm</option>
-            <option value="a4" selected>A4 發光板 210 × 297 mm</option>
+            <option value="a4" selected>A4 210 × 297 mm</option>
             <option value="custom">自己輸入</option>
           </select>
         </div>
-        <div class="row size">
+        <div class="row size" id="row-panelSize">
           <label for="panelW">寬</label><input type="number" id="panelW" min="20" max="400" step="1" value="210" inputmode="numeric">
           <label for="panelH">高</label><input type="number" id="panelH" min="20" max="400" step="1" value="297" inputmode="numeric">
           <span class="unit">mm</span>
         </div>
-        <div class="row act">
+        <div class="row act" id="row-panelAct">
           <button type="button" id="panelRotate">轉 90°</button>
-          <button type="button" id="panelCenter">放回板子正中央</button>
+          <button type="button" id="panelCenter">插到底</button>
         </div>
         <fieldset class="row seg" id="fit">
           <legend>圖片怎麼放</legend>
@@ -140,20 +176,40 @@
           <p class="hint" id="hint-pixelate">格數越少，越像 8-bit 像素畫</p>
         </div>
         <div class="row" id="row-gap">
-          <label for="gap">面板離光纖端面多遠</label>
+          <label for="gap" id="lab-gap">圖片離光纖端面多遠</label>
           <span class="val"><output id="out-gap" for="gap">1.0</output><span class="unit">mm</span></span>
-          <input type="range" id="gap" min="0" max="30" step="0.5" value="1" aria-describedby="hint-gap">
-          <p class="hint" id="hint-gap">端面是光纖切平的那一頭。手機貼著放也有約 0.5 mm，因為螢幕上面還有一層玻璃。</p>
+          <input type="range" id="gap" min="0" max="100" step="0.1" value="1" aria-describedby="hint-gap">
+          <p class="hint" id="hint-gap">端面是光纖切平的那一頭。圖片離得越遠，B 板上的圖越糊。光源和卡槽連成一組，會跟著一起升降。在立體畫面從側面看，可以直接抓著圖片拉高拉低。</p>
         </div>
-        <div class="row" id="row-panelNits">
-          <label for="panelNits">面板亮度</label>
-          <span class="val"><output id="out-panelNits" for="panelNits">400</output><span class="unit">nits</span></span>
-          <input type="range" id="panelNits" min="100" max="1000" step="50" value="400" aria-describedby="hint-panelNits">
-          <p class="hint" id="hint-panelNits">nits 是亮度的單位。手機手動開到最亮約 500 到 1000，自動亮度在室內常常只有 100 到 300。</p>
+
+        <h3 class="subh" id="subh-block">擋光片</h3>
+        <div class="row check" id="row-blockOn">
+          <input type="checkbox" id="blockOn" aria-describedby="hint-blockOn"><label for="blockOn">放一片擋光片</label><p class="hint" id="hint-blockOn">在光源和光纖之間放一片不透光的東西，看 B 板上的影子。</p>
         </div>
-        <div class="row check" id="row-xray">
-          <input type="checkbox" id="xray" checked aria-describedby="hint-xray"><label for="xray">畫出光纖和收光範圍</label><p class="hint" id="hint-xray">每根光纖的位置，和它在面板上看到的那一圈</p>
+        <fieldset class="row seg is-off" id="blockShape">
+          <legend>形狀</legend>
+          <div class="keys">
+            <input type="radio" name="blockShape" id="blockShape-disc" value="disc" checked disabled><label for="blockShape-disc">圓片</label>
+            <input type="radio" name="blockShape" id="blockShape-square" value="square" disabled><label for="blockShape-square">方片</label>
+            <input type="radio" name="blockShape" id="blockShape-bar" value="bar" disabled><label for="blockShape-bar">長條</label>
+          </div>
+        </fieldset>
+        <div class="row is-off" id="row-blockSize">
+          <label for="blockSize">擋光片大小</label>
+          <span class="val"><output id="out-blockSize" for="blockSize">60</output><span class="unit">mm</span></span>
+          <input type="range" id="blockSize" min="5" max="200" step="1" value="60" disabled aria-describedby="hint-blockSize">
+          <p class="hint" id="hint-blockSize">圓片的直徑。</p>
         </div>
+        <div class="row is-off" id="row-blockH">
+          <label for="blockH">擋光片離光纖端面多遠</label>
+          <span class="val"><output id="out-blockH" for="blockH">40.0</output><span class="unit">mm</span></span>
+          <input type="range" id="blockH" min="0" max="151" step="0.5" value="40" disabled aria-describedby="hint-blockH">
+          <p class="hint" id="hint-blockH"></p>
+        </div>
+        <div class="row act is-off" id="row-blockCenter">
+          <button type="button" id="blockCenter" disabled>放回正中央</button>
+        </div>
+
         </div>
       </details>
       <details class="group" id="grp-view" open>
@@ -228,19 +284,43 @@
   </form>
 
   <div class="bench">
-    <section class="stage" id="stage" aria-label="兩塊光纖板">
+    <section class="stage" id="stage" aria-label="實驗區" data-mode="3d">
+      <div class="stagebar" id="stagebar">
+        <fieldset class="seg" id="stageMode">
+          <legend class="vh">實驗區怎麼顯示</legend>
+          <div class="keys">
+            <input type="radio" name="stageMode" id="stageMode-3d" value="3d" checked><label for="stageMode-3d">立體</label>
+            <input type="radio" name="stageMode" id="stageMode-2d" value="2d"><label for="stageMode-2d">平面圖</label>
+          </div>
+        </fieldset>
+        <div class="views" id="views" role="group" aria-label="從哪裡看">
+          <button type="button" id="view-overview" data-view="overview" aria-pressed="true" aria-label="整體">整體</button>
+          <button type="button" id="view-boardA" data-view="boardA" aria-pressed="false" aria-label="從上面看 A 板"><span class="long">從上面看</span><span class="short">上面</span></button>
+          <button type="button" id="view-side" data-view="side" aria-pressed="false" aria-label="從側面看"><span class="long">從側面看</span><span class="short">側面</span></button>
+          <button type="button" id="view-boardB" data-view="boardB" aria-pressed="false" aria-label="正面看 B 板"><span class="long">正面看 B 板</span><span class="short">B 板</span></button>
+          <button type="button" id="view-back" data-view="back" aria-pressed="false" aria-label="從後面看接線"><span class="long">從後面看</span><span class="short">背面</span></button>
+        </div>
+        <button type="button" id="cardBtn" aria-label="抽出圖片"><span class="long" id="cardBtn-long">抽出圖片</span><span class="short" id="cardBtn-short">抽出</span></button>
+        <button type="button" id="panelFlip" aria-label="立起來看圖"><span class="long" id="panelFlip-long">立起來看圖</span><span class="short" id="panelFlip-short">看圖</span></button>
+        <button type="button" id="blockBtn" aria-pressed="false" aria-label="放一片擋光片"><span class="long" id="blockBtn-long">放擋光片</span><span class="short">擋光片</span></button>
+        <button type="button" id="compare" aria-pressed="false" aria-label="按住比對原圖"><span class="long">按住比對原圖</span><span class="short">比對</span></button>
+        <p class="stagemsg" id="msg-3d" role="status" hidden></p>
+      </div>
+      <div class="port3d" id="wrap3d">
+        <div id="stage3d"></div>
+        <p class="grabhint" id="hint-3d" aria-hidden="true">抓著圖片左右拖，可以抽出、插入；從側面看可以拉高拉低</p>
+      </div>
       <figure class="board" id="boardA">
         <figcaption>
-          <h2><b>A 板</b><span id="head-a">發光面板翻面蓋著</span></h2>
-          <button type="button" id="panelFlip">翻回正面</button>
-          <p id="note-a">這裡畫的是光纖看到的螢幕。拖曳面板可以移動它。</p>
+          <h2><b>A 板</b><span id="head-a">從光纖這邊往上看</span></h2>
+          <p id="note-a">這是光纖往上看到的圖片，插在卡槽裡，只能左右滑。虛線框是光源。都可以拖。</p>
         </figcaption>
-        <div class="port" id="portA"><canvas id="canvasA" role="img" aria-label="A 板：發光面板翻面蓋在光纖板上，畫的是光纖看到的螢幕"></canvas></div>
+        <div class="port" id="portA"><canvas id="canvasA" role="img" aria-label="A 板：從光纖這邊往上看到的圖片（插在卡槽裡）、光源的範圍和擋光片"></canvas></div>
       </figure>
       <div class="link">
         <svg id="linkSvg" viewBox="0 0 100 300" preserveAspectRatio="none" aria-hidden="true"><path d="M0 14C34 14 26 122 50 122S66 14 100 14" stroke="#e9a13b"/><path d="M0 41C34 41 26 128 50 128S66 41 100 41" stroke="#f0c75e"/><path d="M0 68C34 68 26 134 50 134S66 68 100 68" stroke="#8fc1dc"/><path d="M0 96C34 96 26 139 50 139S66 96 100 96" stroke="#5b9bd0"/><path d="M0 123C34 123 26 144 50 144S66 123 100 123" stroke="#d9604c"/><path d="M0 150C34 150 26 150 50 150S66 150 100 150" stroke="#e8e2cf"/><path d="M0 177C34 177 26 156 50 156S66 177 100 177" stroke="#6fae6b"/><path d="M0 204C34 204 26 161 50 161S66 204 100 204" stroke="#3f7fb8"/><path d="M0 232C34 232 26 166 50 166S66 232 100 232" stroke="#f2d98a"/><path d="M0 259C34 259 26 172 50 172S66 259 100 259" stroke="#4f8f58"/><path d="M0 286C34 286 26 178 50 178S66 286 100 286" stroke="#c9793a"/></svg>
         <div class="zoom" role="group" aria-label="兩塊板子的視角與拖曳">
-          <button type="button" id="panelMove" aria-pressed="false" hidden>移動面板</button>
+          <button type="button" id="panelMove" aria-pressed="false" hidden>移動東西</button>
           <button type="button" id="zoomIn">放大</button>
           <button type="button" id="zoomOut">縮小</button>
           <button type="button" id="zoomFit">看整塊</button>
@@ -249,24 +329,24 @@
       <figure class="board" id="boardB">
         <figcaption>
           <h2><b>B 板</b><span>另一端看到的</span></h2>
-          <button type="button" id="compare" aria-pressed="false">按住比對原圖</button>
-          <p id="note-b">照實際比例。每個亮點約 363 nits（圖片全白處）。</p>
+          <p id="note-b">照實際比例。板子中央的亮點約 363 nits（圖片全白處）。</p>
         </figcaption>
         <div class="port" id="portB"><canvas id="canvasB" role="img" aria-label="B 板：光纖另一端模擬出來的畫面"></canvas></div>
       </figure>
     </section>
 
-    <div class="verdict" id="verdict" aria-live="polite">
-      <p class="face" id="row-face" hidden><b>面板現在正面朝上</b><span id="msg-face"></span></p>
-      <p><b>每根光纖看多大</b><span id="msg-sampling">每根光纖只看到面板上一小塊（直徑 3.1 mm）。洞和洞之間的畫面沒有光纖看到，細的圖案會漏掉或變成亂點。</span></p>
-      <p><b>認不認得出圖</b><span id="msg-blocks">圖片一格大約分到一根光纖（一格邊長 8.7 mm）。認得出圖案，格子的邊緣會參差不齊。</span></p>
-      <p><b>夠不夠亮</b><span id="msg-brightness">直接看端面：圖片全白的地方，每個亮點約 363 nits，是面板的 91%。蓋上描圖紙的話，紙上最亮只剩約 10.7 nits。</span></p>
+    <div class="verdict" id="verdict" aria-live="polite" data-cols="4">
+      <p class="face" id="row-face" hidden><b id="lab-face">圖片立起來了</b><span id="msg-face"></span></p>
+      <p><b>每根光纖看多大</b><span id="msg-sampling">每根光纖只看到圖片上一小塊（直徑 3.1 mm）。洞和洞之間的畫面沒有光纖看到，細的圖案會漏掉或變成亂點。</span></p>
+      <p><b id="lab-blocks-v">認不認得出圖</b><span id="msg-blocks">圖片一格大約分到一根光纖（一格邊長 8.7 mm）。認得出圖案，格子的邊緣會參差不齊。</span></p>
+      <p id="row-light"><b>光源照得均不均勻</b><span id="msg-light">光源在 151 mm 高，每根光纖往上收進直徑 176 mm 的光。直接看，只看得到和視線一樣斜的光：從鏡頭這裡看（最斜 25°），角落約是最亮處的 32%；正對著看、站遠，最多到 62%。</span></p>
+      <p><b>夠不夠亮</b><span id="msg-brightness">直接看端面：板子中央、圖片全白處的亮點約 363 nits，是光源的 91%。蓋上描圖紙的話，紙上最亮只剩約 10.7 nits。</span></p>
     </div>
 
     <div class="sheet">
       <section class="reads" aria-label="讀數">
         <dl class="main">
-          <div><dt>直接看，每個亮點</dt><dd><b id="ro-direct">363</b> <span class="unit">nits</span><small>圖片全白處，面板的 <span id="ro-direct-pct">91</span>%</small></dd></div>
+          <div><dt id="lab-direct">直接看，最亮的亮點</dt><dd><b id="ro-direct">363</b> <span class="unit">nits</span><small><span id="sub-direct-where">板子中央、圖片全白處</span>，<span id="sub-direct-src">光源</span>的 <span id="ro-direct-pct">91</span>%</small></dd></div>
           <div><dt>描圖紙上，最亮的地方</dt><dd><b id="ro-diffuser">10.7</b> <span class="unit">nits</span><small>整張平均 <span id="ro-diffuser-avg">5.8</span> nits</small></dd></div>
           <div><dt id="lab-blocks">圖片一格排幾根</dt><dd><b id="ro-blocks">1.3</b> <span class="unit" id="unit-blocks">根</span><small id="sub-blocks">沿著一格的邊算，一格 8.7 mm</small></dd></div>
           <div><dt>看到的範圍是洞距的</dt><dd><b id="ro-sampling">0.66</b> <span class="unit">倍</span><small>縱向 <span id="ro-sampling-y">0.45</span> 倍。小於 1 有漏看</small></dd></div>
@@ -275,12 +355,14 @@
         <dl class="more">
           <div><dt>洞距（橫 × 縱）</dt><dd><b id="ro-pitch">4.75 × 6.93</b> <span class="unit">mm</span><small>相鄰兩個洞中心的距離</small></dd></div>
           <div><dt>亮點佔板面</dt><dd><b id="ro-fill">9.2</b> <span class="unit">%</span><small>光纖會發亮的截面</small></dd></div>
-          <div><dt>每根光纖看到的範圍</dt><dd><b id="ro-footprint">3.11</b> <span class="unit">mm</span><small>在面板上的直徑</small></dd></div>
+          <div><dt>每根光纖看到的範圍</dt><dd><b id="ro-footprint">3.11</b> <span class="unit">mm</span><small>在圖片上的直徑</small></dd></div>
+          <div><dt id="lab-light-hs">光源離光纖端面</dt><dd><b id="ro-light-hs">151</b> <span class="unit">mm</span><small>每根光纖在那裡看到直徑 <span id="ro-light-fp">176</span> mm</small></dd></div>
+          <div><dt>光源填滿收光圓錐</dt><dd><b id="ro-fill-center">100</b> <span class="unit">%</span><small>板子中央的光纖。最暗的角落 <span id="ro-fill-corner">36</span>%</small></dd></div>
           <div><dt>光收進、射出的角度</dt><dd><b id="ro-cone">30.0</b> <span class="unit">°</span><small>偏離光纖方向最多幾度</small></dd></div>
           <div><dt>光纖傳輸率</dt><dd><b id="ro-trans">90 / 91 / 91</b> <span class="unit">%</span><small>紅／綠／藍</small></dd></div>
           <div><dt>描圖紙上的光斑</dt><dd><b id="ro-spot">7.73</b> <span class="unit">mm</span><small>每根的直徑</small></dd></div>
           <div><dt>直接看，整塊平均</dt><dd><b id="ro-direct-avg">33.3</b> <span class="unit">nits</span><small>圖片全白時，亮點和洞之間平均</small></dd></div>
-          <div><dt>直接看，亮點開始變暗</dt><dd><b id="ro-eye-radius">233</b> <span class="unit">mm</span><small>離板子中心。<span id="ro-eye-dark">350</span> mm 以外看不到</small></dd></div>
+          <div><dt>直接看，亮點開始變暗</dt><dd><b id="ro-eye-radius">233</b> <span class="unit">mm</span><small><span id="ro-eye-where">離板子中心</span>。<span id="ro-eye-dark">350</span> mm 以外看不到</small></dd></div>
           <div><dt>板面反光</dt><dd><b id="ro-board-nits">1.6</b> <span class="unit">nits</span><small>房間的光照在板子上</small></dd></div>
           <div><dt>描圖紙反光</dt><dd><b id="ro-paper-nits">8.7</b> <span class="unit">nits</span><small>房間的光照在紙上，含板子透出來的</small></dd></div>
           <div><dt>畫面調亮</dt><dd><b id="ro-exposure">1.0</b> <span class="unit">倍</span><small>只放大 B 板的畫面</small></dd></div>
@@ -289,7 +371,7 @@
 
       <section class="cut" aria-labelledby="h-cut">
         <h2 id="h-cut">切開來看</h2>
-        <p id="cut-desc">照實際比例畫出相鄰幾根光纖。上面是翻面蓋著的面板和每根光纖的收光範圍，下面是另一端射出的光。</p>
+        <p id="cut-desc">照實際比例畫出相鄰幾根光纖和卡槽裡的圖片。光源離得遠，畫在最上面，高度是示意。下面是另一端射出的光。</p>
         <div class="cutport" id="portSection"><canvas id="canvasSection" role="img" aria-label="光纖板剖面圖：收光範圍與出光角度"></canvas></div>
       </section>
 
@@ -299,22 +381,30 @@
           <section>
             <h3>有算進去的</h3>
             <dl>
-              <dt>面板是翻面蓋上去的</dt>
-              <dd>發光面板像手機一樣，正面看得到圖，用的時候把發光那一面翻過去蓋在 A 板上。按 A 板上的「翻回正面」可以把面板翻回來：螢幕朝上時你看得到圖，可是朝著光纖的是面板的背面，螢幕的光進不了光纖，B 板不會亮出圖。蓋上去之後，光纖是從下面看螢幕，看到的圖是正的，A 板畫的就是這個畫面。光纖一根根直直穿到 B 板、整束沒有交叉時，B 板正面看到的圖也是正的，頂多轉了方向，把板子轉一下就好。如果是從上面看著 A 板、從正面看著 B 板，把同樣位置的洞接在一起，就多了一次左右對調，B 板的圖會左右相反，字會變成鏡像字。</dd>
+              <dt>光源、圖片、擋光片是三個分開的東西</dt>
+              <dd>光源是一塊均勻發光的燈板，在最上面往下照。圖片是一張透明片：白的地方透光，黑的地方不透光，有顏色的地方把光濾成那個顏色。它做成一張卡片，從左邊插進光源下方的卡槽；抽出來、插到一半時，模擬照卡片當下的位置算，沒被它蓋到的光纖直接看到光源。擋光片是一片不透光的薄片。模擬從每根光纖的端面往上追 <span data-k="rays">640</span> 條光線（光纖不多時追兩倍），每一條都在收光的圓錐裡：先看有沒有被擋光片擋住，再看穿過圖片的哪一點，最後看有沒有打到光源。打到光源的光線帶著圖片那一點的顏色；沒打到的，看到的是房間。這些光線照斜的程度分成 <span data-k="rings">16</span> 圈，每一圈各自平均，再合成整根光纖收到的光。</dd>
+              <dt>光源沒填滿圓錐，板子四周就變暗</dt>
+              <dd>現在光源離光纖端面 <span id="how-hs">151</span> mm，每根光纖往上收光的範圍直徑有 <span id="how-fp">176</span> mm。板子中央的光纖，這個範圍裡有 <span id="how-fc">100</span>% 是光源；最暗的角落只有 <span id="how-fk">36</span>%，其他是房間，所以角落的光纖收到的光比較少。蓋描圖紙時，B 板四周就照這個比例變暗。直接看端面時要看你從哪裡看（見「直接看端面」）。光源拉得越高、做得越小，這個比例越低。擋光片的影子也是同一個道理：擋光片離光纖越遠，影子的邊緣越糊；離得太遠，正下方的光纖還是收得到一部分光源，影子就不會全黑。</dd>
+              <dt>合在一起（螢幕）：螢幕是朝下蓋著的</dt>
+              <dd>把「光源和圖片」切到「合在一起（螢幕）」，就是手機、平板這種自己會發光的螢幕：每一點都往四面八方發光，不需要另外的光源。用的時候，發光那一面朝下蓋在 A 板上。光纖是從下面看螢幕，看到的圖是正的，平面圖的 A 板畫的就是這個畫面。光纖一根根直直穿到 B 板、整束沒有交叉時，B 板正面看到的圖也是正的，頂多轉了方向，把板子轉一下就好。如果是從上面看著 A 板、從正面看著 B 板，把同樣位置的洞接在一起，就多了一次左右對調，B 板的圖會左右相反，字會變成鏡像字。</dd>
+              <dt>立起來看圖</dt>
+              <dd>按實驗區上面的「立起來看圖」，圖會轉 90° 立起來，正面朝著你：原本朝下、給光纖看的那一面轉成朝向你，圖的上緣在上面，所以你看到的就是光纖看到的圖。光源和圖片分開時，圖片會先往左抽出卡槽，再立在板子左邊；這時卡槽是空的，模擬照「沒有圖片」算。螢幕是在原地立起來；立著的時候它沒有蓋在光纖上，模擬當成光纖只收到房間的光，B 板不會亮出圖。按「蓋回去」，等它真的蓋回定位，光才會進光纖。</dd>
               <dt>每根光纖收到什麼光</dt>
-              <dd>光纖只收得進一個圓錐裡的光，圓錐多寬由數值孔徑決定。面板離端面越遠，這個圓錐在面板上圈到的範圍越大。模擬會在範圍裡取 <span data-k="samples">192</span> 個點，照各點實際能送進光纖的光量加權平均。</dd>
-              <dt>一根光纖只有一個顏色</dt>
-              <dd>光在光纖裡反射很多次，端面上原本的明暗分布會被攪勻，所以另一端是一個顏色均勻的亮點。</dd>
+              <dd>光纖只收得進一個圓錐裡的光，圓錐多寬由數值孔徑決定。圖片（或螢幕）離端面越遠，這個圓錐在它上面圈到的範圍越大。圓錐整個落在圖片和光源裡面時，模擬另外在這個範圍裡取 <span data-k="samples">192</span> 個點，照各點實際能送進光纖的光量加權平均，把整根光纖的總量校準。</dd>
+              <dt>光纖攪勻了什麼、留下了什麼</dt>
+              <dd>光在光纖裡反射幾十到上百次。光線落在端面的哪裡、繞著光纖轉到哪個方向，都被攪勻了，所以另一端的端面是一個顏色均勻的亮點。沒被攪掉的是光線斜的程度：光纖是直的圓柱，每次反射都不會改變光線和光纖方向的夾角。進來時偏 10° 的光，出去時還是偏 10°，只是繞成一圈。</dd>
               <dt>路上少掉多少光</dt>
               <dd>光進、出光纖時，兩個端面各反射掉約 <span data-k="fresnel">3.9</span>%。塑膠材料也會吸收光：每走 1 公尺，紅光少約 <span data-k="lossR">6.7</span>%，綠光和藍光少約 <span data-k="lossG">2.5</span>%。光纖越長越暗，紅光少得最快，畫面會偏青。</dd>
               <dt>直接看端面</dt>
-              <dd>端面會和面板上那一塊差不多亮，只少掉路上的損失。眼睛要在出光的圓錐裡才看得到亮點，圓錐邊緣前後約 <span data-k="edge">5</span>° 的範圍裡慢慢變暗。太靠近板子時，邊緣的光纖會變暗。</dd>
+              <dd>眼睛的瞳孔很小，一根光纖射出來的光，只有剛好朝著眼睛的那個方向進得來。所以你看到的不是整根光纖收到的光，而是其中和你的視線一樣斜的那一圈。正對著板子、站得夠遠，每根光纖送來的都是它正上方的光：擋光片的影子邊緣清楚，光源比較小時板子四周也不暗。站近或從旁邊斜著看，視線偏了多少度，看到的就是偏那麼多度進來的光：影子的邊緣變糊，小擋光片的影子甚至會變成一圈。眼睛離板子不遠時，每根光纖的偏角都不一樣，正對著你的那一根是 0°，越旁邊越大。模擬照這個角度，在 <span data-k="rings">16</span> 圈裡取對應的那一圈。眼睛要在出光的圓錐裡才看得到亮點，圓錐邊緣前後約 <span data-k="edge">5</span>° 的範圍裡慢慢變暗。立體畫面裡，鏡頭就是眼睛。</dd>
+              <dt>光纖把光的角度攪亂多少</dt>
+              <dd>實際的光纖不會完全保住角度：彎曲、材料裡的散射、沒切平的端面，都會讓光線斜的程度亂掉一些。模擬用一個數字代表攪亂多少度（控制欄「光纖把光的角度攪亂多少」，預設 6°），把相鄰幾圈的光照高斯分布混在一起，混的前後總光量不變。0 是完全保留；30 幾乎全部攪勻，每個方向看到的都是整根光纖的平均。這個數字是估計值：半公尺長、直的、端面磨平的塑膠光纖只有一兩度，手工切的端面和彎曲會讓它大到五到十度。光纖越長、彎得越多、端面越粗，這個數字越大。</dd>
               <dt>蓋描圖紙</dt>
-              <dd>每根光纖的光在紙上攤成一個光斑，紙離得越遠，光斑越大、越糊。光攤開後，亮度會比直接看端面低很多。描圖紙假設穿透 <span data-k="tau">70</span>%、反射 <span data-k="rho">25</span>%，而且當成理想的霧面：光往每個方向散得一樣多。這兩個數字是估計值，不同的紙會不一樣。</dd>
+              <dd>描圖紙把光纖射出來的光不分方向全部接住，再往四面八方散開，所以紙上的亮度看的是整根光纖收到的光（整個圓錐的平均），和你從哪裡看無關。每根光纖的光在紙上攤成一個光斑，紙離得越遠，光斑越大、越糊。光攤開後，亮度會比直接看端面低很多。描圖紙假設穿透 <span data-k="tau">70</span>%、反射 <span data-k="rho">25</span>%，而且當成理想的霧面：光往每個方向散得一樣多。這兩個數字是估計值，不同的紙會不一樣。</dd>
               <dt>判讀怎麼看糊不糊</dt>
-              <dd>面板上的一個點，會被附近一小圈的光纖看到；蓋描圖紙時，每根光纖的光在紙上還會再攤開。模擬把這兩段合成一個「模糊直徑」，拿它和圖片一格的邊長比：不到半格當成清楚，半格到一格是格子的邊緣糊，超過一格相鄰的格子開始混在一起，超過一格半就分不出格子。</dd>
+              <dd>圖片（或螢幕）上的一個點，會被附近一小圈的光纖收到；蓋描圖紙時，每根光纖的光在紙上還會再攤開。模擬把這兩段合成一個「模糊直徑」，拿它和圖片一格的邊長比：不到半格當成清楚，半格到一格是格子的邊緣糊，超過一格相鄰的格子開始混在一起，超過一格半就分不出格子。直接看端面時，這個直徑照你看到的那一圈光算：正對著看，圖片離得遠也還清楚；視線越斜越糊。蓋描圖紙時照整個收光的圓錐算；光源比圓錐小的時候，打得到光源的光線比較平行，直徑會跟著變小。</dd>
               <dt>房間的光</dt>
-              <dd>環境光會照亮板面和描圖紙，讓黑的地方變灰。描圖紙後面的板子也會把光反射回來，白色板子會讓紙面亮很多。沒被面板蓋住的光纖也會收到房間的光。</dd>
+              <dd>環境光會照亮板面和描圖紙，讓黑的地方變灰。描圖紙後面的板子也會把光反射回來，白色板子會讓紙面亮很多。沒被圖片和光源照到的光纖（或沒被螢幕蓋住的光纖），也會收到房間的光。</dd>
               <dt>插錯洞、沒亮</dt>
               <dd>照你設的比例隨機抽出光纖，把它們的位置互換，或讓它們不亮。</dd>
             </dl>
@@ -322,11 +412,16 @@
           <section>
             <h3>沒有算的，實物會差多少</h3>
             <ul>
+              <li>透明片當成完全不散射：光直直穿過去，所以光纖是「隔著圖片看光源」。印在一般的紙或描圖紙上的圖會把光打散，每一點都往各個方向發光，結果比較接近「合在一起（螢幕）」，請切到那一種來看。</li>
+              <li>光源當成每個方向一樣亮的均勻燈板。實際的燈板中間和邊緣、正面和斜著看的亮度會不一樣。</li>
+              <li>光纖把角度攪亂多少，是用一個估計的數字代表，而且當成每根光纖都一樣、和長度無關。實際上每根的端面切得不一樣平，亮點從不同角度看的樣子也會一根一根不同；光纖調長，攪亂的程度應該跟著變大，這裡要自己調那個數字。</li>
+              <li>蓋描圖紙時，每根光纖在紙上的光斑當成亮度均勻的圓。實際上光斑裡外圈的亮度會跟著進來的光有多斜而不同；紙上的總光量是對的。</li>
+              <li>螢幕立起來看圖的時候，當成它的光完全沒有進光纖。實際上它就站在板子邊上，靠近它的那幾排光纖會斜斜收到一點它的光，B 板那一側會有一片淡淡的亮。圖片（透明片）立在旁邊則沒有這個問題，它自己不發光。</li>
+              <li>擋光片朝下那一面當成全黑。實際上它會反射一點房間的光，影子不會黑到 0。</li>
               <li>模擬的亮度是理想值。手工做的實物，端面亮度大約是模擬的五成到十成。端面沒切平、沒磨亮，亮點會比較暗，每根也不太一樣。</li>
               <li>描圖紙當成往每個方向均勻散光。實際的紙比較往前散，正面看可能比模擬亮 1.5 到 5 倍，斜著看比較暗。這是誤差最大的一項，請先拿一張紙試。</li>
               <li>光纖彎折時漏掉的光。彎的半徑至少要是光纖直徑的 20 倍；2 mm 以上的光纖建議 40 倍，2 mm 大約是 8 cm。板子背後要留這個空間。</li>
-              <li>面板從不同角度看的亮度差。這裡假設每個方向一樣亮；手機和平板的螢幕斜著看比較暗，實際收到的光大約少一到兩成。</li>
-              <li>光纖很短時，光線斜的角度會保留下來。面板離得遠、又直接看端面時，實物的畫面會比模擬清楚一些，模擬畫的是最糊的情況。蓋描圖紙時沒有這個差別。</li>
+              <li>螢幕從不同角度看的亮度差。這裡假設每個方向一樣亮；手機和平板的螢幕斜著看比較暗，實際收到的光大約少一到兩成。</li>
               <li>描圖紙把光纖的光反射回板子、板子再反射回來的霧光。白色板子會多一層淡淡的霧。</li>
               <li>光從一根光纖跑到隔壁那根。光纖外面包著一層外皮，跑過去的光很少。</li>
               <li>眼睛在暗處的適應，還有相機的過曝和光暈。</li>
@@ -339,7 +434,9 @@
               <li>動手做整塊板子之前，先拿幾根光纖和一張描圖紙試亮度。手機要手動把亮度開到最亮。</li>
             </ul>
             <h3>看畫面時要知道的事</h3>
-            <p>「照實際比例」把面板的全白當成螢幕的全白，A 板和 B 板可以直接比亮暗。「自動調亮」只放大 B 板的畫面，方便看細節；倍率寫在 B 板標題下面，還有讀數的「畫面調亮」。</p>
+            <p>「照實際比例」把光源（或螢幕）的全白當成你這台裝置畫面的全白，A 板和 B 板可以直接比亮暗。「自動調亮」只放大 B 板的畫面，方便看細節；倍率寫在讀數的「畫面調亮」，平面圖的 B 板標題下面、立體畫面的左下角也會寫。</p>
+            <p>立體畫面裡的光纖走法、長度是示意：每一根都接到對的洞，但畫出來的長度和「每根光纖長度」無關。合在一起時螢幕四周那圈漏出來的光、光源往下照的那圈光暈、桌上的影子、架著光源和卡槽的支架也是示意，不是算出來的；支架和卡槽的軌道不擋光。黃色的圓錐是光纖收得到光的範圍，照數值孔徑畫：它在圖片上圈出一小塊，在光源上圈出一大塊；圈在光源外面的部分只畫外框，被擋光片擋掉的部分塗成深色。A 板上每根光纖的端面，顏色是它實際收到的光。</p>
+            <p>圖片是放在光纖上方、給光纖從下面看的。從上面看透明片，圖是上下顛倒的鏡像，這是對的：B 板上看到的才是正的。</p>
           </section>
         </div>
       </details>
@@ -347,9 +444,18 @@
   </div>
 </main>
 
+<!-- 立體實驗區用 three.js（整個網頁唯一的外部函式庫）。載不到時 app 會自己退回平面圖。 -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+  // three.js 沒載到時（沒有網路、被擋掉），下一行的 OrbitControls 會因為找不到 THREE 而丟出錯誤。
+  // 先放一個空殼讓它安靜地跑完；app 看到沒有 THREE.WebGLRenderer，就知道沒載到，改用平面圖。
+  if (!window.THREE) window.THREE = { EventDispatcher: function () {} };
+</script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <script src="js/physics.js"></script>
 <script src="js/images.js"></script>
 <script src="js/render.js"></script>
+<script src="js/scene3d.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
