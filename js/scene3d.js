@@ -708,6 +708,7 @@
       screen: keep(new THREE.MeshBasicMaterial({ map: screenTex, toneMapped: false })),
       // 圖片（透明片）：兩面都看得到圖，稍微透明；邊緣一圈淡淡的線
       // 透明片：看得出是透光的（底下的洞和光纖端面隱約透出來）
+      filmShade: keep(new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.86, depthWrite: false, toneMapped: false })),
       film: keep(new THREE.MeshBasicMaterial({ map: screenTex, toneMapped: false, side: THREE.DoubleSide, transparent: true, opacity: 0.74 })),
       filmEdge: keep(new THREE.LineBasicMaterial({ color: 0xe8e4da, transparent: true, opacity: 0.85 })),
       // 卡片的邊框和把手、卡槽的軌道、架著光源和卡槽的支架（都是示意，不擋光）
@@ -1047,6 +1048,23 @@
 
     // 圖片（透明片）：一張薄片，貼著圖片的貼圖，兩面都看得到。座標和面板的螢幕一樣（形狀的 +y 是圖片的上、貼圖那一面在本體的 +Y），
     // 所以擺放、立起來的角度都和面板共用同一套。
+    // 透明片上沒被光源照到的地方蓋暗（座標是卡片自己的：x 向右，z 因為卡片翻了面所以和世界的 z 相反）。
+    var filmShades = [];
+    function placeShade() {
+      if (!filmShades.length || !panel || panel.kind !== 'film') return;
+      var on = isSep() && !panel.hidden, hw = panel.w / 2, hh = panel.h / 2, y = PANEL_T / 2 + 0.25, i;
+      if (!on) { for (i = 0; i < 4; i++) filmShades[i].visible = false; return; }
+      var L = stack.light, lc = lightCenterXZ({ x: 0, z: 0 }), px = panelGroup.position.x, pz = panelGroup.position.z;
+      var x0 = clamp(lc.x - L.w / 2 - px, -hw, hw), x1 = clamp(lc.x + L.w / 2 - px, -hw, hw);
+      var z0 = clamp(-(lc.z - pz) - L.h / 2, -hh, hh), z1 = clamp(-(lc.z - pz) + L.h / 2, -hh, hh);
+      if (x1 - x0 < 0.01 || z1 - z0 < 0.01) { x0 = x1 = hw; z0 = -hh; z1 = hh; }      // 完全沒照到：左邊那一片蓋住整張
+      var r = [[-hw, x0, -hh, hh], [x1, hw, -hh, hh], [x0, x1, -hh, z0], [x0, x1, z1, hh]];
+      for (i = 0; i < 4; i++) {
+        var m = filmShades[i], w = r[i][1] - r[i][0], d = r[i][3] - r[i][2];
+        m.visible = w > 0.05 && d > 0.05;
+        if (m.visible) { m.position.set((r[i][0] + r[i][1]) / 2, y, (r[i][2] + r[i][3]) / 2); m.scale.set(w, 0.9, d); }
+      }
+    }
     function buildFilm(w, h) {
       clearGroup(panelGroup);
       panelSize.w = w; panelSize.h = h; panelSize.kind = 'film';
@@ -1060,6 +1078,13 @@
       sheet.name = 'screen';
       sheet.renderOrder = 1;
       panelGroup.add(sheet);
+      // 沒被光源照到的部分（抽出卡槽的那一段、超出光源範圍的邊）要是暗的：四片薄薄的黑色罩子包住透明片，placeShade 每次照光源的位置擺
+      filmShades = [];
+      for (var si = 0; si < 4; si++) {
+        var sh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), M.filmShade);
+        sh.renderOrder = 2; sh.visible = false; sh.name = 'shade';
+        panelGroup.add(sh); filmShades.push(sh);
+      }
       var lg = new THREE.BufferGeometry(), y = PANEL_T / 2 + 0.25, hw = w / 2, hh = h / 2;
       lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-hw, y, -hh, hw, y, -hh, hw, y, hh, -hw, y, hh]), 3));
       panelGroup.add(new THREE.LineLoop(lg, M.filmEdge));
@@ -1372,6 +1397,7 @@
       // 立起來是要看圖：透明片立直以後畫成不透明的，圖才看得清楚
       var op = 0.74 + 0.26 * q.rot;
       if (M.film.opacity !== op) M.film.opacity = op;
+      placeShade();
       // 面板四周那圈漏出來的光只有螢幕才有（透明片自己不發光）；一抬起來就消失
       placeHalo(tmpC.x, tmpC.z, panel.kind !== 'film' ? clamp(1 - (y - yDown) / 22, 0, 1) : 0);
     }
