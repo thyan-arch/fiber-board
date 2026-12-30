@@ -233,7 +233,7 @@ select { width: 100%; }
 .views button:last-child { border-radius: 0 3px 3px 0; }
 .views button:hover, .views button[aria-pressed="true"] { position: relative; }
 .short { display: none; }
-#conesBtn { margin-left: auto; }
+#compare { margin-left: auto; }
 .stagemsg { flex-basis: 100%; font-size: 13px; line-height: 1.45; color: #ffd48a; }
 /* 立體畫面：scene3d.js 會自己把 canvas、部件名稱和角落的說明放進 #stage3d */
 .port3d { grid-column: 1 / -1; grid-row: 2 / span 2; position: relative; min-height: 0; overflow: hidden; }
@@ -317,7 +317,7 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
 .how section > p { margin-bottom: 10px; }
 
 /* 視窗不夠寬：視角按鈕改用短的名稱（整體／上面／側面／B 板／背面），工具列才排得成一列 */
-@media (max-width: 1409px) {
+@media (max-width: 1349px) {
   .views .long { display: none; }
   .views .short { display: inline; }
 }
@@ -336,7 +336,7 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
   html, body { height: auto; }
   body { display: block; font-size: 16px; }
   .mast { padding-inline: 16px; }
-  .presets { display: grid; grid-template-columns: repeat(5, 1fr); }
+  .presets { display: grid; grid-template-columns: repeat(2, 1fr); }
   main { display: grid; grid-template-columns: minmax(0, 1fr); }
   .bench { display: contents; }
   /* 立體畫面大約佔畫面一半高，上面是工具列。立體畫面裡手指是拿來轉鏡頭、拖面板的，要捲頁面請從它以外的地方滑。 */
@@ -366,9 +366,7 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
 /* 手機：兩塊板子左右並排、一起停在上方（A4 直放的板子本來就只佔畫面一半寬），下面一排是視角按鈕 */
 @media (max-width: 619px) {
   .name p { font-size: 15px; }
-  .presets { grid-template-columns: repeat(6, 1fr); gap: 6px; }
-  .presets button { grid-column: span 3; }
-  .presets button:nth-child(n + 3) { grid-column: span 2; padding-inline: 2px; font-size: 14px; }
+  .presets { gap: 6px; }
   .presets button { min-height: 44px; }
   .presets button, .presets button:first-child, .presets button:last-child { margin: 0; border-radius: 3px; padding-inline: 6px; }
   .stage {
@@ -376,12 +374,12 @@ figcaption p { grid-column: 1 / -1; font-size: 13px; line-height: 1.45; color: v
     column-gap: 10px; row-gap: 6px; padding: 6px 12px 8px; min-height: 400px;
   }
   .stagebar { gap: 5px; }
-  /* 第一列要放得下：立體／平面圖、抽出、看圖、擋光片、收光、比對（400 px 寬的手機剛好一列） */
+  /* 第一列要放得下：立體／平面圖、抽出、看圖、擋光片、比對 */
   .stagebar button, .stagebar .keys label { padding-inline: 6px; font-size: 15px; min-width: 44px; }
   .long { display: none; }
   .short { display: inline; }
   #panelFlip { min-width: 44px; }
-  #conesBtn { margin-left: 0; }
+  #compare { margin-left: 0; }
   .views { order: 9; flex: 1 1 100%; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .views button { padding-inline: 2px; }
   .port3d { grid-row: 2 / span 3; }

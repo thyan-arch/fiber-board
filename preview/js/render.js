@@ -287,40 +287,17 @@
     ctx.fillStyle = css(bl[0], bl[1], bl[2]);
     ctx.fillRect(t.ox, t.oy, scene.W * s, scene.H * s);
 
-    var aPx = scene.a * s, dPx = scene.d * s / 2;
+    var aPx = scene.a * s;
     var visible = countVisible(fibers, t, cw, ch, scene.d / 2);
     var vector = aPx * 2 >= 5 && visible <= 4000;
-    var seeThrough = mode === 'down' && scene.xray && pn;
 
-    // 蓋著、又要畫光纖時，面板墊在下面、光纖畫在上面；其他情況面板蓋住它底下的光纖。
-    if (seeThrough) drawPanelImage(ctx, scene, t, 1, 0);
+    // 蓋著的時候，圖片（或螢幕）墊在下面、光纖畫在上面：看得到每根光纖的位置，和它收到的光。
+    if (mode === 'down' && pn) drawPanelImage(ctx, scene, t, 1, 0);
 
     if (vector) {
       drawFibersVector(ctx, scene, t, cw, ch, dpr);
     } else {
       drawFibersDots(ctx, scene, t, cw, ch);
-    }
-
-    // 收光範圍：每根光纖在面板上看到的那一圈。先畫深色底線再畫黃線，亮的、暗的圖上都看得到。
-    // 立著的時候不畫：光纖上方沒有圖。
-    var fpPx = scene.kernelIn.rMax * s;
-    if (seeThrough && visible <= 4000 && fpPx >= 3) {
-      var X = fibers.x, Y = fibers.y, n = fibers.n;
-      ctx.beginPath();
-      for (var q = 0; q < n; q++) {
-        var fx = X[q] * s + t.ox, fy = Y[q] * s + t.oy;
-        if (fx + fpPx <= 0 || fx - fpPx >= cw || fy + fpPx <= 0 || fy - fpPx >= ch) continue;
-        ctx.moveTo(fx + fpPx, fy);
-        ctx.arc(fx, fy, fpPx, 0, 6.2832);
-      }
-      // 圈圈很小或互相重疊很多時畫淡一點，免得蓋掉圖片。
-      var fa = fpPx > 2.5 * dPx ? 0.34 : (fpPx < 9 * dpr ? 0.5 : 0.7);
-      ctx.lineWidth = Math.max(2, dpr * 1.75);
-      ctx.strokeStyle = 'rgba(0,0,0,' + (fa * 0.5).toFixed(2) + ')';
-      ctx.stroke();
-      ctx.lineWidth = Math.max(1, dpr * 0.75);
-      ctx.strokeStyle = 'rgba(255,214,110,' + fa + ')';
-      ctx.stroke();
     }
 
     var hot = scene.hot || '';
@@ -329,7 +306,6 @@
       if (scene.mode !== 'separate') drawRising(ctx, scene, t, dpr, k);
     } else if (pn) {
       var px = t.ox + pn.x * s, py = t.oy + pn.y * s, pw = pn.w * s, ph = pn.h * s;
-      if (!scene.xray) drawPanelImage(ctx, scene, t, 1, 0);
       // 面板（圖片）外框：滑鼠指著或正在拖的時候加亮
       var hotP = hot === 'panel' || (scene.dragging && !hot);
       ctx.lineWidth = Math.max(1.5, (hotP ? 2.5 : 1.5) * dpr);
@@ -529,7 +505,11 @@
     var bw = Math.ceil(rw / ds), bh = Math.ceil(rh / ds), npx = bw * bh;
     var buf = getAcc(npx);
     var kpx = pxKernel(kernel, s / ds, !soft);
-    var visible = splat(buf, bw, bh, scene.fibers, scene.output, diff ? null : scene.eye,
+    // 蓋描圖紙：紙把各個方向的光都收起來，用整個光錐的平均（scene.output）。
+    // 直接看：每根光纖照視線的偏角取對應的那一圈（scene.direct，已含出光圓錐邊緣的過渡；SPEC-3D 第 15 節）。
+    // 沒給 scene.direct 時退回原本的「整個光錐的平均 × 方向因子」。
+    var seen = !diff && scene.direct;
+    var visible = splat(buf, bw, bh, scene.fibers, seen ? scene.direct : scene.output, diff || seen ? null : scene.eye,
       s / ds, (t.ox - x0) / ds, (t.oy - y0) / ds, kpx, diff);
 
     // 把累加值換成每個像素真正的線性亮度，順便記最大值與平均。
@@ -547,7 +527,7 @@
       }
       base = Math.max(d0, d1, d2);
     } else {
-      // 直接看：纖芯圓盤內是 Lo·v，其他地方是被環境光照亮的板面。
+      // 直接看：纖芯圓盤內是這根光纖朝眼睛那個方向射出的亮度，其他地方是被環境光照亮的板面。
       var bl = scene.levels.boardL, b0 = bl[0], b1 = bl[1], b2 = bl[2], c;
       for (i = 0, o = 0; i < npx; i++, o += 4) {
         c = buf[o + 3];

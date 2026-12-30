@@ -3,7 +3,11 @@
  *
  * 狀態是一個純 JSON 物件。控制項改了就標記哪幾段要重算，
  * 下一個畫格（requestAnimationFrame）一次算完、重畫：
- *   排列 → 收光核 → 面板點陣 → 取樣 → 接線 → 輸出顏色 → 眼睛方向 → 讀數 → 三張畫布
+ *   排列 → 收光核 → 面板點陣 → 取樣（分圈）→ 接線 → 輸出顏色 → 眼睛方向與直接看到的顏色 → 讀數 → 三張畫布
+ *
+ * 直接看端面時照光線的角度算（SPEC-3D 第 15 節）：短光纖會保住光線和軸的夾角，所以取樣時把接收光錐依入射角分成幾圈存起來
+ *（cache.rings）；眼睛看每根光纖的偏角不一樣，看到的是「入射角 = 視線偏角」的那一圈（照 state.mixDeg 攪過），結果在 cache.direct。
+ * 蓋描圖紙、A 板的端面、立體畫面裡光纖本體的顏色，用的是整個光錐的平均（cache.input、cache.output）。
  *
  * A 板上方的東西有兩種擺法（state.lightMode，SPEC-3D 第 9 節）：
  *   'separate'（預設）：光源、圖片、擋光片是三個分開的東西。光源是一塊朝下照的燈板，在圖片上方 lightDist；
@@ -60,12 +64,14 @@
   var VIEWS = ['overview', 'boardA', 'side', 'boardB', 'back'];   // 立體畫面的五個預設視角
   var GAP_MAX = 100;                                       // 圖片（或螢幕）最遠可以離光纖端面多遠（mm）
   var LIGHT_MAX = 300;                                     // 光源最遠可以離圖片多遠（mm）
+  var MIX_MAX = 30;                                        // 「光纖把光的角度攪亂多少」的上限（度）
   var BLOCK_MIN = 5, BLOCK_MAX = 200;                      // 擋光片的大小範圍（mm）
   var KEEP = 5;                                            // 東西可以拖出板子，但至少留這麼多在板子上（mm）
   var CARD_CLEAR = 8;                                      // 卡片抽出來以後，右緣離板子左緣（和光源、卡槽原位的左緣）多遠（mm）
   var CARD_SNAP_IN = 5, CARD_SNAP_OUT = 3;                 // 拖卡片時，離插到底／完全抽出這麼近就吸過去（mm）
   var SWAP_MS = 500;                                       // 卡片抽出、插入各花多久（毫秒）
   var QUICK_N = 10000;                                     // 光纖超過這麼多根：拖曳、卡片滑動時先用比較少的光線算，放開再算完整的
+  var FINE_N = 4000;                                       // 光纖不超過這麼多根：每根追兩倍的光線（亮點大，取樣的顆粒比較看得出來）
   var MODE_HINTS = {
     separate: '光源在上面往下照，圖片是一張透明片，插在光源下方的卡槽裡。中間還可以放擋光片。',
     screen: '光源和圖片是同一塊，像手機螢幕：整塊螢幕自己發光，朝下蓋在 A 板上。'
@@ -78,15 +84,16 @@
   };
   var ZOOM_MIN = 0.5, ZOOM_MAX = 40;
   var SAMPLES = P.CONST.samples;
+  var RINGS = P.CONST.rings;                               // 接收光錐依入射角分成幾圈
 
   // cols、rows 是實際排的根數；wantCols、wantRows 是使用者想排的根數。
   // 光纖調粗放不下時只夾實際的根數，調回來就回到原本想要的。
   function defaults() {
     return {
       orient: 'portrait', cols: 40, rows: 40, wantCols: 40, wantRows: 40, lockSquare: false, layout: 'grid',
-      fiberD: 2, na: 0.5, fiberLen: 0.5, margin: 10,
+      fiberD: 2, na: 0.5, fiberLen: 0.5, mixDeg: 6, margin: 10,
       img: 'scene8', panelPreset: 'a4', panelW: 210, panelH: 297, panelCx: 105, panelCy: 148.5,
-      fit: 'cover', pixelate: 0, gap: 1, panelNits: 400, xray: true, panelFace: 'down', cardIn: 1,
+      fit: 'cover', pixelate: 0, gap: 1, panelNits: 400, panelFace: 'down', cardIn: 1,
       lightMode: 'separate', lightDist: 150, lightW: 210, lightH: 297, lightCx: 105, lightCy: 148.5,
       blockOn: false, blockShape: 'disc', blockSize: 60, blockCx: 105, blockCy: 148.5, blockH: 40,
       mapMode: 'same', diffuser: false, diffDist: 5, eyeDist: 50, ambient: 100,
@@ -98,18 +105,15 @@
   }
 
   // 情境按鈕會整組重設的參數：光纖板、光源與圖片的擺法（一律分開）、大小位置與距離、擋光片、另一端怎麼看、組裝誤差。
-  // 使用者自己挑的顯示方式不動：圖片、圖片怎麼放、圖片格數、要不要畫出光纖、畫面亮度、亂數種子。
+  // 使用者自己挑的顯示方式不動：圖片、圖片怎麼放、圖片格數、畫面亮度、亂數種子。
   // 例外是「影子實驗」：它要的是沒有圖片，所以會把圖片換成「沒有圖片」；之後按別的情境，再換回原本那張。
-  var PRESET_KEYS = ['orient', 'wantCols', 'wantRows', 'lockSquare', 'layout', 'fiberD', 'na', 'fiberLen', 'margin',
+  var PRESET_KEYS = ['orient', 'wantCols', 'wantRows', 'lockSquare', 'layout', 'fiberD', 'na', 'fiberLen', 'mixDeg', 'margin',
     'panelPreset', 'panelW', 'panelH', 'panelCx', 'panelCy', 'gap', 'panelNits', 'panelFace',
     'lightMode', 'lightDist', 'lightW', 'lightH', 'lightCx', 'lightCy',
     'blockOn', 'blockShape', 'blockSize', 'blockCx', 'blockCy', 'blockH',
     'mapMode', 'diffuser', 'diffDist', 'eyeDist', 'ambient', 'boardColor', 'miswire', 'dead'];
   var PRESETS = {
     'default': {},
-    full: { fiberD: 1, layout: 'stagger', wantCols: 9999, wantRows: 9999 },
-    sparse: { wantCols: 12, wantRows: 17, fiberD: 3 },
-    scramble: { miswire: 100 },
     // 沒有圖片、光源在 150 mm 高（卡槽是空的，降到 0，光源離光纖就剛好是 150）、直徑 100 mm 的圓片在 40 mm 高。
     // 圓片用 100 mm：影子中間有一塊直徑約 50 mm 的全黑，整體視角和手機上一眼就看得到（60 mm 的只剩中間幾根是黑的）。
     shadow: { gap: 0, blockOn: true, blockSize: 100 }
@@ -125,6 +129,8 @@
     size: null, max: null, fibers: null, kin: null, kout: null,
     raster: null, mips: null, kind: 'pixel',
     levels: null, input: null, src: null, trans: null, output: null, eye: null, stats: null,
+    rings: null,                        // 每根光纖各圈收到的光（n × 圈數 × 3；physics.sampleStackRings）
+    direct: null,                       // 直接看端面時 B 板每根光纖看起來的顏色（n × 3；physics.directColors）
     clampedCols: false, clampedRows: false,
     lit: true,                          // 螢幕的光現在進不進得了光纖（螢幕蓋著才有）
     filmOn: true,                       // 上次取樣時，光纖上方有沒有圖片（或螢幕）
@@ -191,6 +197,7 @@
     s.fiberD = clamp(Math.round(s.fiberD * 4) / 4, 0.25, 3);
     s.na = clamp(s.na, 0.1, 0.65);
     s.fiberLen = clamp(s.fiberLen, 0.1, 20);
+    s.mixDeg = clamp(Math.round(s.mixDeg), 0, MIX_MAX);
     s.margin = clamp(Math.round(s.margin), 0, 30);
     s.panelW = clamp(s.panelW, 20, 400);
     s.panelH = clamp(s.panelH, 20, 400);
@@ -562,6 +569,7 @@
       cache.levels = P.ambientLevels({ ambient: state.ambient, panelNits: state.panelNits, boardColor: state.boardColor, holeFill: holeFill });
       cache.rev++;
       if (!cache.input || cache.input.length !== n * 3) cache.input = new Float32Array(n * 3);
+      if (!cache.rings || cache.rings.length !== n * RINGS * 3) cache.rings = new Float32Array(n * RINGS * 3);
       // 從每根光纖往上追光線（physics.sampleStack）：先看有沒有被擋光片擋住，再穿過圖片，最後看有沒有打到光源。
       // 螢幕模式：光源就是圖片那一塊，螢幕蓋著時光纖看到螢幕。
       // 立起來看圖的時候 film 是 null：分開模式就是「沒有圖片」；螢幕模式沒有光源，每條光線看到的都是房間（擋光片照樣擋）。
@@ -569,13 +577,17 @@
         x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH,
         mips: cache.mips, gap: state.gap
       } : null;
-      // 光纖很多、又正在拖東西（或卡片正在滑）：先用四分之一的光線算，畫面才跟得上手；放開以後再用完整的算一次。
-      var quick = n > QUICK_N && (dragging || d3.dragging || swap.active);
-      cache.quick = quick;
-      P.sampleStack({
+      // 正在拖東西、拉滑桿（或卡片正在滑）：光纖很多時先用四分之一的光線算，畫面才跟得上手；
+      // 光纖不多時平常追兩倍的光線，這時先用一倍。放開以後再用完整的算一次（見 compute 最後）。
+      var moving = isMoving(), quick = n > QUICK_N && moving, fine = n <= FINE_N && !moving;
+      cache.quick = moving && (quick || n <= FINE_N);
+      // 每一圈（依入射角分）各存一份：直接看端面時要用。光纖不多的時候追兩倍的光線。
+      P.sampleStackRings({
         fibers: cache.fibers, a: a, na: state.na, mode: separate() ? 'separate' : 'screen',
         film: film, light: separate() ? lightRect() : null, block: blockNow(),
-        ambientIn: cache.levels.ambientIn, samples: quick ? SAMPLES / 4 : SAMPLES, out: cache.input
+        ambientIn: cache.levels.ambientIn, samples: quick ? SAMPLES / 4 : SAMPLES,
+        rays: quick ? undefined : (fine ? 2 * P.CONST.rays : P.CONST.rays),
+        out: cache.input, ringsOut: cache.rings
       });
       cache.inRev++;
       dirty.out = true;
@@ -595,6 +607,7 @@
       if (!cache.output || cache.output.length !== n * 3) cache.output = new Float32Array(n * 3);
       P.outputColors({ input: cache.input, src: cache.src, trans: cache.trans, out: cache.output });
       cache.rev++;
+      dirty.eye = true;                 // 直接看到的顏色也要跟著重算
       dirty.out = false;
     }
     if (dirty.eye) {
@@ -606,6 +619,10 @@
         // 控制項是公分，物理核心用毫米。
         P.eyeFactor({ fibers: cache.fibers, W: cache.size.W, H: cache.size.H, eyeDist: state.eyeDist * 10, theta: cache.kin.theta, out: cache.eye });
       }
+      // 直接看端面：每根光纖照視線的偏角取對應的那一圈（照 mixDeg 攪過），乘上傳輸率與出光圓錐邊緣的過渡
+      if (!cache.direct || cache.direct.length !== n * 3) cache.direct = new Float32Array(n * 3);
+      P.directColors({ fibers: cache.fibers, rings: cache.rings, src: cache.src, trans: cache.trans, na: state.na, mixDeg: state.mixDeg,
+        eye: eyeNow(), out: cache.direct });
       cache.rev++;
       dirty.eye = false;
     }
@@ -614,11 +631,21 @@
       d: state.fiberD, na: state.na, gap: state.gap, lengthM: state.fiberLen, diffDist: state.diffDist,
       eyeDist: eyeMm(), panelNits: state.panelNits, ambient: state.ambient, boardColor: state.boardColor,
       lightMode: state.lightMode, lightDist: state.lightDist, lightW: state.lightW, lightH: state.lightH, lightCx: state.lightCx, lightCy: state.lightCy,
-      panelW: state.panelW, panelH: state.panelH, panelCx: state.panelCx, panelCy: state.panelCy
+      panelW: state.panelW, panelH: state.panelH, panelCx: state.panelCx, panelCy: state.panelCy,
+      mixDeg: state.mixDeg, mapMode: state.mapMode, eye: eyeNow()
     });
     // 拖完了（或卡片滑完了），剛才那一格是用比較少的光線算的：再排一格用完整的算
-    if (cache.quick && !(dragging || d3.dragging || swap.active)) { dirty.sample = true; dirty.draw = true; root.setTimeout(schedule, 0); }
+    if (cache.quick && !isMoving()) { dirty.sample = true; dirty.draw = true; root.setTimeout(schedule, 0); }
     clampView();
+  }
+
+  // 使用者是不是正在連續地改東西：拖圖片、光源、擋光片（平面圖或立體），拉滑桿、打數字（activeEl），或卡片正在自己滑。
+  function isMoving() { return dragging || d3.dragging || swap.active || !!activeEl; }
+
+  // 眼睛在 B 板座標的位置 [ex, ey, ez]（mm；ez 是在板子正面前方多遠）。平面圖：板子中心正前方「眼睛離板子多遠」；立體：鏡頭。
+  function eyeNow() {
+    if (in3d() && d3.eye) return [d3.eye.ex, d3.eye.ey, d3.eye.ez];
+    return [cache.size.W / 2, cache.size.H / 2, state.eyeDist * 10];
   }
 
   // 眼睛離 B 板多遠（mm）。平面圖用滑桿的值；立體畫面用鏡頭在板子正面前方的距離（在背面就給 1，讀數另外處理）。
@@ -629,7 +656,7 @@
 
   // ---------------------------------------------------------------- 立體實驗區
 
-  function resetKeys() { d3.keys = { layout: '', env: '', panel: '', stack: '', cones: '', out: '' }; d3.inRev = -1; }
+  function resetKeys() { d3.keys = { layout: '', env: '', panel: '', stack: '', out: '' }; d3.inRev = -1; }
 
   // 「抓著面板拖拖看」的提示：使用者真的拖動過一次就收掉。
   function hintDone() {
@@ -798,13 +825,6 @@
       h3.setInput({ colors: cache.input, version: cache.inRev });
     }
 
-    // 收光光錐（和平面圖的「畫出收光範圍」同一個開關）
-    key = [state.xray, cache.kin.theta, cache.kin.a].join('|');
-    if (key !== k.cones) {
-      k.cones = key;
-      h3.setCones({ on: state.xray, theta: cache.kin.theta, a: cache.kin.a });
-    }
-
     // B 板正面：用平面圖同一支 drawOutput 畫在離屏畫布上（整張畫布剛好就是整塊板），再當貼圖。
     // 直接看／描圖紙、環境光、畫面調亮都沿用驗證過的算法。
     var ppm = n > 6000 ? 6 : 4, cw = Math.round(sz.W * ppm), ch = Math.round(sz.H * ppm);
@@ -856,7 +876,7 @@
       W: cache.size.W, H: cache.size.H, margin: state.margin,
       fibers: cache.fibers, d: state.fiberD, a: cache.kin.a, na: state.na, theta: cache.kin.theta,
       kernelIn: cache.kin, kernelOut: cache.kout,
-      input: cache.input, output: cache.output, eye: cache.eye,
+      input: cache.input, output: cache.output, eye: cache.eye, direct: cache.direct,
       panel: hasFilm() ? {
         x: state.panelCx - state.panelW / 2, y: state.panelCy - state.panelH / 2, w: state.panelW, h: state.panelH,
         canvas: cache.raster.canvas, pixelArt: cache.kind === 'pixel' || state.pixelate > 0,
@@ -869,7 +889,7 @@
       diffuser: state.diffuser, diffDist: state.diffDist,
       exposure: state.exposure, compare: compare, mapMode: state.mapMode,
       miswire: state.miswire, dead: state.dead,
-      boardColor: state.boardColor, xray: state.xray, dragging: dragging,
+      boardColor: state.boardColor, dragging: dragging,
       rev: cache.rev,
       stats: cache.stats
     };
@@ -1157,6 +1177,7 @@
     set('fiberD', state.fiberD);
     set('na', state.na);
     set('fiberLen', lenIndex(state.fiberLen));
+    set('mixDeg', state.mixDeg);
     set('margin', state.margin);
     set('panelPreset', state.panelPreset);
     set('panelW', Math.round(state.panelW * 10) / 10);
@@ -1173,7 +1194,6 @@
     var bMax = Math.max(0.5, Math.round(lightTop() * 2) / 2), bh = $('blockH');
     if (bh && bh !== skip && +bh.max !== bMax) bh.max = bMax;
     set('blockH', Math.round(blockHNow() * 2) / 2);
-    $('xray').checked = state.xray;
     $('diffuser').checked = state.diffuser;
     set('diffDist', state.diffDist);
     set('eyeDist', state.eyeDist);
@@ -1205,6 +1225,7 @@
     text('out-na', num(state.na, 2));
     text('out-naAngle', num(st.thetaDeg, 1));
     text('out-fiberLen', lenText);
+    text('out-mixDeg', String(state.mixDeg));
     text('out-margin', String(state.margin));
     text('out-pixelate', state.pixelate ? state.pixelate + ' 格' : '原圖');
     text('out-gap', num(state.gap, 1));
@@ -1327,6 +1348,12 @@
     if ($('compare').disabled !== (sep && noImg)) $('compare').disabled = sep && noImg;
     attr('compare', 'title', sep && noImg ? '沒有圖片，無法比對' : '');
 
+    // 光纖把光的角度攪亂多少：只影響直接看端面的畫面
+    text('hint-mixDeg', state.diffuser
+      ? '蓋了描圖紙：紙把各個方向的光都收起來，這個數字不影響畫面。拿掉描圖紙、直接看端面才看得出差別。'
+      : '短光纖會保住光線斜的角度。0 是完全保留，30 幾乎全部攪勻。直的、端面磨平的短光纖只有一兩度；手工切的端面、彎著接的光纖大約 5–10°。這是估計值，只影響直接看端面的畫面。');
+    $('row-mixDeg').classList.toggle('is-off', state.diffuser);
+
     // 描圖紙與眼睛距離互斥。立體畫面裡鏡頭就是眼睛，「眼睛離板子多遠」用不到。
     var solid = in3d();
     $('diffDist').disabled = !state.diffuser;
@@ -1335,13 +1362,12 @@
     $('eyeDist').disabled = state.diffuser || solid;
     $('row-eyeDist').classList.toggle('is-off', state.diffuser || solid);
     text('hint-eyeDist', solid ? '立體畫面裡，鏡頭就是眼睛：轉動畫面就是換個位置看。切到平面圖才用這個距離。'
-      : (state.diffuser ? '蓋了描圖紙，從哪個距離看都差不多亮' : '太近的話，邊緣的光纖會看不到亮點'));
+      : (state.diffuser ? '蓋了描圖紙，從哪個距離看都差不多亮' : '眼睛在板子中心的正前方。站得越近，旁邊的光纖看過去越斜：看到的是斜著進來的光，太斜就看不到亮點。'));
 
     // 實驗區的工具列
     attr('stage', 'data-mode', solid ? '3d' : '2d');
     attr('stage', 'data-stand', standUp() && separate() ? '1' : '0');      // 判讀多了一行：實驗區讓出那一行的高度（style.css）
     VIEWS.forEach(function (v) { attr('view-' + v, 'aria-pressed', solid && d3.view === v ? 'true' : 'false'); });
-    attr('conesBtn', 'aria-pressed', state.xray ? 'true' : 'false');
     var msg3 = $('msg-3d');
     if (msg3.hidden !== !d3.failed) msg3.hidden = !d3.failed;
     text('msg-3d', d3.failed);
@@ -1450,6 +1476,52 @@
     return oneOut[0];
   }
 
+  // 影子的邊緣有多寬（mm；亮度從沒擋時的一成到九成）。從擋光片的中心往外排一條線的光纖，照畫面用的同一個模型算：
+  //   cone：整個光錐的平均（蓋描圖紙、A 板的端面）；see：直接看端面、從眼睛（或鏡頭）現在的位置看。
+  //   underCone、underSee：擋光片正下方還剩沒擋時的幾成。ringed：斜著看時正下方比旁邊亮，影子變成一圈。
+  //   那一帶本來就沒有光（量不出來）時，寬度是 NaN。
+  var EDGE_N = 96;
+  var edgeA = { n: EDGE_N, x: new Float32Array(EDGE_N), y: new Float32Array(EDGE_N) }, edgeB = { n: EDGE_N, x: new Float32Array(EDGE_N), y: edgeA.y };
+  var edgeIn = [new Float32Array(EDGE_N * 3), new Float32Array(EDGE_N * 3)], edgeRg = [new Float32Array(EDGE_N * RINGS * 3), new Float32Array(EDGE_N * RINGS * 3)];
+  var edgeSee = [new Float32Array(EDGE_N * 3), new Float32Array(EDGE_N * 3)], edgeD = new Float64Array(EDGE_N), edgeV = new Float64Array(EDGE_N);
+  function edgeSpan(vals) {
+    var x10 = NaN, x90 = NaN, i, f;
+    for (i = 1; i < EDGE_N; i++) {
+      if (!(vals[i - 1] === vals[i - 1]) || !(vals[i] === vals[i])) continue;
+      if (x10 !== x10 && vals[i - 1] < 0.1 && vals[i] >= 0.1) { f = (0.1 - vals[i - 1]) / (vals[i] - vals[i - 1]); x10 = edgeD[i - 1] + f * (edgeD[i] - edgeD[i - 1]); }
+      if (x90 !== x90 && vals[i - 1] < 0.9 && vals[i] >= 0.9) { f = (0.9 - vals[i - 1]) / (vals[i] - vals[i - 1]); x90 = edgeD[i - 1] + f * (edgeD[i] - edgeD[i - 1]); }
+    }
+    if (x10 !== x10 && vals[0] >= 0.1) x10 = 0;          // 正下方就超過一成亮了：從中心算起
+    return { x10: x10, x90: x90, w: x90 - x10 };
+  }
+  function shadowEdge(a) {
+    var bl = blockNow(), sz = cache.size, hf = blockHalf(), i, q;
+    var reach = a + bl.h * Math.tan(cache.kin.theta), len = hf.hw + reach + 6;
+    var dir = bl.cx <= sz.W / 2 ? 1 : -1;               // 往板子比較寬的那一側排
+    var mirror = state.mapMode === 'mirror';
+    for (i = 0; i < EDGE_N; i++) {
+      edgeD[i] = len * i / (EDGE_N - 1);
+      edgeA.x[i] = bl.cx + dir * edgeD[i]; edgeA.y[i] = bl.cy;
+      edgeB.x[i] = mirror ? sz.W - edgeA.x[i] : edgeA.x[i];
+    }
+    var eye = eyeNow();
+    for (q = 0; q < 2; q++) {                           // 0：有擋光片；1：沒有
+      P.sampleStackRings({ fibers: edgeA, a: a, na: state.na, mode: 'separate', film: null, light: lightRect(),
+        block: q ? null : bl, ambientIn: 0, rays: 1024, out: edgeIn[q], ringsOut: edgeRg[q] });
+      P.directColors({ fibers: edgeB, rings: edgeRg[q], src: null, trans: [1, 1, 1], na: state.na, mixDeg: state.mixDeg, eye: eye, out: edgeSee[q] });
+    }
+    for (i = 0; i < EDGE_N; i++) edgeV[i] = edgeIn[1][i * 3] > 0.002 ? edgeIn[0][i * 3] / edgeIn[1][i * 3] : NaN;
+    var cone = edgeSpan(edgeV), underCone = edgeV[0];
+    var lo = 0;
+    for (i = 0; i < EDGE_N; i++) {
+      edgeV[i] = edgeSee[1][i * 3] > 0.002 ? edgeSee[0][i * 3] / edgeSee[1][i * 3] : NaN;
+      if (edgeV[i] < edgeV[lo]) lo = i;
+    }
+    // lowSee：整條線上最暗的地方還剩幾成；ringed：最暗的不在正下方（斜著看時影子變成一圈），ringR 是那一圈離中心多遠
+    return { cone: cone, see: edgeSpan(edgeV), underCone: underCone, underSee: edgeV[0],
+      lowSee: edgeV[lo], ringed: lo > 0 && edgeV[0] - edgeV[lo] > 0.05, ringR: edgeD[lo] };
+  }
+
   function updateReadouts() {
     var st = cache.stats;
     var e = lastOut ? lastOut.exposure : 1;
@@ -1468,14 +1540,23 @@
     var fillM = sep ? st.lightFillMax : 1, offC = sep && st.lightFillMax > st.lightFillCenter + 0.02;
     // 那裡的亮點有多亮（圖片全白處）：看到光源的部分是 1，其餘看到的是房間
     var ambIn = typeof st.ambientIn === 'number' ? st.ambientIn : 0;
-    var dotRel = fillM + (1 - fillM) * ambIn, dotNits = st.directNits * dotRel;
+    // coneRel：整個光錐的平均（蓋描圖紙用）。dotRel：直接看端面時最亮的亮點（照眼睛的位置；SPEC-3D 第 15 節），
+    // 每根光纖送到眼睛的只有和視線一樣斜的那一圈光，那一圈有幾成落在光源裡（seeM）。
+    var solid = in3d(), behind = solid && !(d3.eye && d3.eye.ez > 0);
+    var seeM = sep ? st.seeFillMax : 1, seeK = sep ? st.seeFillCorner : 1, seeC = sep ? st.seeFillCenter : 1;
+    var coneRel = fillM + (1 - fillM) * ambIn;
+    var dotRel = seeM + (1 - seeM) * ambIn, dotNits = st.directNits * dotRel;
     var noLight = sep && fillM < 0.002;                 // 光纖完全收不到光源的光，只剩房間的光
     var spot = offC ? '最靠近光源的地方' : '板子中央';
+    // 直接看時最亮的是哪裡
+    var EYE = solid ? '鏡頭' : '眼睛';
+    var spotSee = !sep || st.seeWhere === 'center' ? '板子中央' : (st.seeWhere === 'eye' ? '正對著' + EYE + '的地方' : (st.seeWhere === 'light' ? '最靠近光源的地方' : '角落'));
+    if (state.diffuser) spotSee = spot;
 
     text('lab-direct', sep ? '直接看，最亮的亮點' : '直接看，每個亮點');
     text('ro-direct', nits(sep ? dotNits : st.directNits));
     text('ro-direct-pct', pct(sep ? st.directRel * dotRel : st.directRel));
-    text('sub-direct-where', noImg ? spot : (sep && (fillK < 0.995 || offC) ? spot + '、圖片全白處' : '圖片全白處'));
+    text('sub-direct-where', noImg ? spotSee : (sep && (seeK < 0.995 * seeM || fillK < 0.995 || offC) ? spotSee + '、圖片全白處' : '圖片全白處'));
     text('sub-direct-src', SRC);
     text('ro-diffuser', nits(st.spotPeakNits));
     text('ro-diffuser-avg', nits(st.diffuserNits));
@@ -1490,7 +1571,6 @@
     text('ro-trans', Math.round(st.trans[0] * 100) + ' / ' + Math.round(st.trans[1] * 100) + ' / ' + Math.round(st.trans[2] * 100));
     text('ro-spot', num(st.spotD, 2));
     // 立體畫面：鏡頭在板子前面多遠就當成眼睛的距離，變暗的範圍是繞著鏡頭正對的那一點；鏡頭在板子背面就沒有這兩個數字。
-    var solid = in3d(), behind = solid && !(d3.eye && d3.eye.ez > 0);
     text('ro-eye-radius', behind ? '—' : int(st.eyeDimStartMm));
     text('ro-eye-dark', behind ? '—' : int(st.eyeDarkMm));
     text('ro-eye-where', solid ? '離鏡頭正對的那一點' : '離板子中心');
@@ -1520,9 +1600,9 @@
       noteB = '畫面已調亮 ' + eText + ' 倍，實際暗很多。';
       if (lastOut && lastOut.ambientShare > 0.5) noteB += '現在畫面大多是房間的光，把環境亮度調低才看得出光纖的光。';
     } else if (state.diffuser) {
-      noteB = '照實際比例。描圖紙上最亮約 ' + nits(st.spotPeakNits * dotRel) + ' nits（' + (bOn && sep ? '沒被擋光片擋到的地方' : (noImg ? spot : '圖片全白處')) + '）。';
+      noteB = '照實際比例。描圖紙上最亮約 ' + nits(st.spotPeakNits * coneRel) + ' nits（' + (bOn && sep ? '沒被擋光片擋到的地方' : (noImg ? spot : '圖片全白處')) + '）。';
     } else if (sep) {
-      noteB = '照實際比例。' + (bOn ? '沒被擋光片擋到的地方，亮點最亮約 ' : spot + '的亮點約 ') + nits(dotNits) + ' nits' + (noImg ? '。' : '（圖片全白處）。');
+      noteB = '照實際比例。' + (bOn ? '沒被擋光片擋到的地方，亮點最亮約 ' : spotSee + '的亮點約 ') + nits(dotNits) + ' nits' + (noImg ? '。' : '（圖片全白處）。');
     } else {
       noteB = '照實際比例。每個亮點約 ' + nits(st.directNits) + ' nits（圖片全白處）。';
     }
@@ -1548,12 +1628,24 @@
     // 拿它和圖片一格的邊長比（R）。門檻用棋盤格驗過（test/physics.test.js 12d）：
     //   R ≤ 0.5 看不出糊；0.5–1 只有格子的邊緣糊；1–1.5 相鄰的格子混在一起；> 1.5 格子分不出來。
     // blurIn 只算面板這一側（每根光纖看多大那一句用），blurD 在蓋描圖紙時多算紙上攤開的那一段。
-    var blurIn = st.blurDirectD, blurD = state.diffuser ? st.blurDiffuserD : st.blurDirectD;
+    // 直接看端面時（SPEC-3D 第 15 節），眼睛看到的只是和視線一樣斜的那一圈光：正對著看的光纖只送來正上方的光，
+    // 圖片上的一個點攤得比「整個收光圓錐」小（st.seeBlurD：板子中央；st.seeBlurEdgeD：視線最斜的角落）。
+    // 蓋描圖紙時紙把各個方向的光都收起來，用整個圓錐的平均（st.blurDirectD、st.blurDiffuserD）。
+    var direct = !state.diffuser && !behind;
+    var blurIn = direct ? st.seeBlurD : st.blurDirectD, blurD = state.diffuser ? st.blurDiffuserD : blurIn;
+    var blurEdge = direct ? st.seeBlurEdgeD : blurD;
     var rIn = hasCells ? blurIn / cell : 0, R = hasCells ? blurD / cell : 0;
+    // 直接看到的範圍和整個收光圓錐差得夠多（圖片離端面有一段距離）時，才另外講
+    var narrowSee = direct && st.blurDirectD > 1.25 * st.seeBlurD;
 
     // 取樣：每根光纖看到的範圍和洞距比。橫、縱分開判斷。
     // 範圍重疊時會不會糊，要再和圖片細節的大小比：重疊但遠小於一格時，格子還是清楚的。
     var cx = st.coverX, cy = st.coverY, fp = num(st.footprintD, 1), s1;
+    if (narrowSee) {
+      // 直接看：漏不漏看要拿「實際送到眼睛的那一小塊」和洞距比
+      fp = num(st.seeBlurD, 1);
+      cx = st.pitchX > 0 ? st.seeBlurD / st.pitchX : 0; cy = st.pitchY > 0 ? st.seeBlurD / st.pitchY : 0;
+    }
     function kind(c) { return c < 0.8 ? 0 : (c > 1.6 ? 2 : 1); }
     var kx = kind(cx), ky = kind(cy);
     // 這個範圍對圖片來說算不算大。fine：範圍小、沒有另外要提醒的事時接的那一句。
@@ -1575,11 +1667,20 @@
       if (kx === 2 || ky === 2) s1 += sizeNote('重疊的方向，' + thin);
       else if (rIn > 0.5) s1 += sizeNote('');
     }
+    if (narrowSee) {
+      // 圖片離端面有一段距離、又是直接看端面：先講光纖收多大，再講眼睛實際看到多大
+      s1 = '光纖收進' + PIC + '上直徑 ' + num(st.footprintD, 1) + ' mm 的光，但保留光線斜的角度：直接看，正對著' + EYE +
+        '的只送來正上方約 ' + fp + ' mm 的一小塊' +
+        (st.seeBlurEdgeD > 1.25 * st.seeBlurD ? '（視線斜的邊角約 ' + num(st.seeBlurEdgeD, 1) + ' mm）' : '') + '。' +
+        (kx === 0 && ky === 0 ? '洞和洞之間的畫面沒有光纖送過來，細的圖案會漏掉或變成亂點。'
+          : (kx === 2 && ky === 2 ? '相鄰光纖送來的範圍重疊，不會漏看。' + sizeNote('')
+            : (kx === 1 && ky === 1 ? '剛好和旁邊的接起來，不太會漏看。' + sizeNote('') : '橫向' + ['的洞之間還有空隙，細節會漏掉', '剛好接起來', '重疊'][kx] + '；縱向' + ['的洞之間還有空隙，細節會漏掉', '剛好接起來', '重疊'][ky] + '。' + sizeNote(''))));
+    }
     if (sep && noImg) {
-      // 有擋光片、又是直接看端面：模擬畫的是整個收光圓錐的平均。短光纖會保住光線的角度，實物的影子邊緣比這裡清楚得多（說明區「沒有算的」）。
-      s1 = (cardOut ? OUT + '。' : '現在沒有圖片。') + '每根光纖收進偏離正上方 ' + num(st.thetaDeg, 0) + '° 以內的光，' +
-        (bOn ? '相鄰的光纖看到的差不多，所以影子的邊緣是漸層的。' + (state.diffuser ? '' : '直接看端面、光纖又短時，實物的邊緣清楚得多。')
-          : '相鄰的光纖看到的幾乎是同一塊光源，所以 B 板上只有慢慢變化的明暗。');
+      // 沒有圖片：每根光纖收進整個圓錐的光；直接看端面時，眼睛看到的是其中和視線一樣斜的那一圈
+      s1 = (cardOut ? OUT + '。' : '現在沒有圖片。') + '每根光纖收進偏離正上方 ' + num(st.thetaDeg, 0) + '° 以內的光。' +
+        (state.diffuser ? '描圖紙把各個方向的光都收起來，' + (bOn ? '相鄰的光纖收到的差不多，所以影子的邊緣是漸層的。' : '相鄰的光纖收到的幾乎是同一塊光源，所以 B 板上只有慢慢變化的明暗。')
+          : '直接看端面時，光纖保留光線斜的角度：正對著' + EYE + '的只送來正上方的光，視線越斜，送來的光越斜。');
     } else if (cardPart) {
       s1 = '圖片只插了一部分：沒被它蓋到的光纖直接看到光源。' + s1;
     }
@@ -1602,7 +1703,7 @@
     // 糊是哪裡來的：面板離端面的距離、描圖紙離端面的距離，還是光纖本身的粗細。挑佔最多的講，另一個也不小就一起講。
     var gTerm = blurIn * blurIn - st.coreD * st.coreD, hTerm = blurD * blurD - blurIn * blurIn, cTerm = st.coreD * st.coreD;
     // 光源比收光圓錐小的時候，打得到光源的光線比較平行，圖片上的一個點攤得比圓錐小（physics.blurDiameter 的 slopeMax）
-    var narrowL = sep && st.lightNarrow ? '；光源小，光線比較平行，攤得不大' : '';
+    var narrowL = sep && st.lightNarrow && !direct ? '；光源小，光線比較平行，攤得不大' : '';
     var why;
     if (hTerm >= gTerm && hTerm >= cTerm) {
       why = '描圖紙離端面 ' + num(state.diffDist, 1) + ' mm' + (gTerm > 0.5 * hTerm ? '、' + PIC + '離端面 ' + num(state.gap, 1) + ' mm' : '');
@@ -1612,6 +1713,8 @@
       why = '光纖的纖芯有 ' + num(st.coreD, 1) + ' mm 粗';
     }
     var blob = PIC + '上的一個點，在 B 板會攤成直徑約 ' + num(blurD, 1) + ' mm 的一團（' + why + '）';
+    // 直接看、視線斜的邊角比正對著的地方糊得多時，補一句
+    var edgeNote = direct && hasCells && blurEdge > 1.25 * blurD && blurEdge / cell > 0.5 ? '視線比較斜的邊角會糊一些（那裡攤成約 ' + num(blurEdge, 1) + ' mm）。' : '';
     var s2;
     if (hasCells && R > 1.5) {
       s2 = blob + '，比圖片一格（' + cellText + ' mm）大很多。格子糊在一起，只看得出大塊的顏色。';
@@ -1631,32 +1734,49 @@
     } else {
       s2 = 'B 板有 ' + st.cols + ' × ' + st.rows + ' 個點。比洞距（' + pitchMax + ' mm）細的細節會消失或變成斷斷續續的點，比它粗的線條和筆畫還看得出來。';
     }
+    s2 += edgeNote;
     // 沒有圖片：B 板上只有明暗（擋光片的影子、板子四周變暗），沒有圖可以認。
     if (noImg) {
       var bl0 = blockNow();
       if (sep) {
         s2 = (cardOut ? OUT : '沒有圖片') + '，B 板只有明暗的差別。';
         if (bl0) {
-          // 影子的邊緣糊多寬：一根光纖在擋光片的高度看到的範圍直徑 2(a + h·tanθa)。只有光源把那裡的收光圓錐填滿時才是這個數；
-          // 光源比圓錐小的時候，影子的大小和邊緣是光源的大小決定的。
-          // 正下方有沒有全黑：直接追光線算擋光片正下方那一點（房間的光不算），等於 0 才是全黑。
-          var tanA = Math.tan(st.thetaDeg * Math.PI / 180), aC = Math.max(1e-6, st.coreD / 2);
-          var edge = 2 * (st.coreD / 2 + bl0.h * tanA), half = blockHalf().hh;
-          var under = shadowAt(bl0.cx, bl0.cy, aC, true), open0 = shadowAt(bl0.cx, bl0.cy, aC, false);
-          s2 += '擋光片在 ' + num(bl0.h, bl0.h < 10 ? 1 : 0) + ' mm 高。';
+          // 影子的邊緣有多寬（亮度從沒擋時的一成到九成）、正下方有沒有全黑：照畫面用的同一個模型，沿著穿過擋光片中心的一條線算（shadowEdge）。
+          // 蓋描圖紙看的是整個收光圓錐的平均；直接看端面看的是和視線一樣斜的那一圈，所以正對著看時邊緣清楚得多。
+          var aC = Math.max(1e-6, st.coreD / 2), half = blockHalf().hh;
+          var open0 = shadowAt(bl0.cx, bl0.cy, aC, false);
+          var mmT = function (v) { return num(v, v < 10 ? 1 : 0); };
+          s2 = (cardOut ? OUT : '沒有圖片') + '，B 板只有明暗。擋光片在 ' + num(bl0.h, bl0.h < 10 ? 1 : 0) + ' mm 高：';
           if (open0 < 0.002) {
             s2 += '它的下方本來就照不到光源，看不出影子。';
           } else {
-            if (open0 >= 0.995) {
-              s2 += (state.diffuser ? '影子的邊緣會糊開約 ' : '照整個收光圓錐平均，影子的邊緣糊開約 ') + num(edge, edge < 10 ? 1 : 0) + ' mm。';
+            var ed = shadowEdge(aC);
+            if (state.diffuser) {
+              s2 += '描圖紙把各方向的光都收起來' + (ed.cone.w === ed.cone.w ? '，影子邊緣約 ' + mmT(ed.cone.w) + ' mm 寬' : '') + '。';
+              if (ed.underCone <= 0.002) {
+                // 全黑的那一塊（本影）至少要有一個洞距寬，才真的有光纖是全黑的
+                s2 += half - (st.coreD / 2 + bl0.h * Math.tan(st.thetaDeg * Math.PI / 180)) >= Math.max(st.pitchX, st.pitchY) / 2 ? '正下方照不到光，影子中間是全黑的。' : '正下方幾乎照不到光，影子中間接近全黑。';
+              } else if (ed.underCone === ed.underCone) {
+                s2 += '正下方還收得到沒擋時 ' + pct(ed.underCone) + '% 的光，影子中間不會全黑。';
+              }
+            } else if (behind) {
+              s2 += '鏡頭現在在 B 板的背面，看不到影子。';
+            } else if (ed.lowSee > 0.9) {
+              s2 += '從' + EYE + '這裡直接看，幾乎看不出影子：光纖送來的是斜著進來、繞過擋光片的光。正對著看才看得到。';
+            } else if (ed.ringed) {
+              s2 += '從' + EYE + '這裡直接看，正下方反而比較亮，影子變成一圈（離中心約 ' + mmT(ed.ringR) + ' mm 最暗）：光纖送來的是斜著進來、繞過擋光片的光。正對著看，影子才是實心的。';
             } else {
-              s2 += '光源沒有填滿這裡的收光圓錐，影子的大小和邊緣改由光源的大小決定。';
-            }
-            if (under <= 0.002) {
-              // 全黑的那一塊（本影）至少要有一個洞距寬，才真的有光纖是全黑的
-              s2 += half - edge / 2 >= Math.max(st.pitchX, st.pitchY) / 2 ? '正下方照不到光，影子中間是全黑的。' : '正下方幾乎照不到光，影子中間接近全黑。';
-            } else {
-              s2 += '正下方還收得到沒擋時 ' + pct(under / open0) + '% 的光，影子中間不會全黑。';
+              // 鏡頭看擋光片正下方那根光纖偏幾度（鏡像接法時 B 板左右相反）
+              var eyeP = eyeNow(), bxB = state.mapMode === 'mirror' ? cache.size.W - bl0.cx : bl0.cx;
+              var betaB = Math.atan2(Math.hypot(bxB - eyeP[0], bl0.cy - eyeP[1]), eyeP[2]) * 180 / Math.PI;
+              var sharp = ed.see.w < 0.7 * ed.cone.w;
+              if (ed.see.w === ed.see.w) {
+                s2 += '從' + EYE + '這裡直接看，影子邊緣約 ' + mmT(ed.see.w) + ' mm 寬' + (sharp ? '（蓋描圖紙約 ' + mmT(ed.cone.w) + ' mm）' : '');
+              } else {
+                s2 += '從' + EYE + '這裡看不到完整的影子邊緣';
+              }
+              s2 += ed.underSee <= 0.002 ? '，正下方全黑。' : (ed.underSee === ed.underSee ? '，正下方還有沒擋時 ' + pct(ed.underSee) + '% 的光。' : '。');
+              s2 += sharp ? '正對著看、站遠最清楚。' : (betaB > 8 && state.mixDeg < 20 ? '視線斜了 ' + num(betaB, 0) + '°，看到的是斜著進來的光；正對著看會清楚得多。' : '');
             }
           }
         } else {
@@ -1683,8 +1803,9 @@
 
     // 亮度。直接看比的是每個亮點；描圖紙比的是紙上最亮的地方，和紙反射房間燈光的亮度。
     // 光源和圖片分開時，最亮的是板子中央的光纖（它們看到的光源最多）：亮度要再乘上光源填滿收光圓錐的比例。
-    var s3, peak = st.spotPeakNits * dotRel, amb = st.diffuserAmbientNits;
-    var whiteAt = noImg ? spot : (sep && (fillK < 0.995 || offC) ? spot + '、圖片全白處' : '圖片全白處');
+    var s3, peak = st.spotPeakNits * coneRel, amb = st.diffuserAmbientNits;
+    var spotNow = state.diffuser ? spot : spotSee;
+    var whiteAt = noImg ? spotNow : (sep && (fillK < 0.995 || offC || seeK < 0.995 * seeM) ? spotNow + '、圖片全白處' : '圖片全白處');
     if (sep && bOn) whiteAt = '沒被擋光片擋到的地方';
     if (state.diffuser) {
       var ratio = amb > 0 ? peak / amb : Infinity;
@@ -1737,27 +1858,43 @@
     attr('verdict', 'data-cols', sep ? '4' : '3');
     if (sep) {
       var hsT = num(st.lightHs, st.lightHs < 10 ? 1 : 0), fpT = num(st.lightFootprintD, st.lightFootprintD < 10 ? 1 : 0);
-      var s4 = '光源在 ' + hsT + ' mm 高，每根光纖往上看到直徑 ' + fpT + ' mm 的範圍。';
+      var s4 = '光源在 ' + hsT + ' mm 高，每根光纖往上收進直徑 ' + fpT + ' mm 的光';
       // 「看到幾成」的寫法：0 就直接說看不到
       var sees = function (v) { return v < 0.0005 ? '完全看不到光源' : '只看到 ' + pct(v) + '%'; };
-      var even = false;
+      var paper = state.diffuser || behind;
       if (!st.lightOver) {
-        s4 += '光源沒有在板子上方，光纖收不到它的光，B 板只剩房間的光。';
-      } else if (fillM < 0.02) {
-        s4 += '光源很小，就算在它正下方，也只佔收光圓錐的 ' + pct(fillM) + '%。每根光纖收到的光很少，B 板很暗。';
+        s4 += '。光源沒有在板子上方，光纖收不到它的光，B 板只剩房間的光。';
       } else if (st.lightFillCorner >= 0.995 && st.lightFillCenter >= 0.995) {
-        even = true;
-        s4 += '整塊板子的光纖看到的全是光源，B 板的亮度是均勻的。';
-      } else if (offC) {
-        s4 += '光源偏向一邊：最靠近光源的光纖看到 ' + pct(fillM) + '%（亮點最亮約 ' + nits(dotNits) + ' nits），板子中央' + sees(st.lightFillCenter) +
-          '，最暗的角落' + sees(st.lightFillCorner) + '。離光源遠的那一側比較暗。';
-      } else if (st.lightFillCenter >= 0.995) {
-        s4 += '板子中央的光纖看到的全是光源，角落的' + sees(st.lightFillCorner) + '，所以 B 板四周比較暗。';
+        s4 += '。整塊板子的光纖看到的全是光源，B 板的亮度是均勻的。';
+      } else if (paper) {
+        // 蓋描圖紙：紙上的亮度照每根光纖收到多少（整個收光圓錐有幾成是光源）
+        if (fillM < 0.02) {
+          s4 += '。光源很小，就算在它正下方，也只佔收光圓錐的 ' + pct(fillM) + '%。每根光纖收到的光很少，B 板很暗。';
+        } else if (offC) {
+          s4 += '。光源偏向一邊：最靠近光源的光纖看到 ' + pct(fillM) + '%，板子中央' + sees(st.lightFillCenter) +
+            '，最暗的角落' + sees(st.lightFillCorner) + '。離光源遠的那一側比較暗。';
+        } else if (st.lightFillCenter >= 0.995) {
+          s4 += '。板子中央的光纖看到的全是光源，角落的' + sees(st.lightFillCorner) + '，所以 B 板四周比較暗。';
+        } else {
+          s4 += '。連板子中央的光纖也' + sees(st.lightFillCenter) + '，角落' + sees(st.lightFillCorner) + '。整塊 B 板變暗，四周更暗；把光源拉近或換大一點會比較亮。';
+        }
       } else {
-        s4 += '連板子中央的光纖也' + sees(st.lightFillCenter) + '，角落' + sees(st.lightFillCorner) + '。整塊 B 板變暗，四周更暗；把光源拉近或換大一點會比較亮。';
+        // 直接看端面：光纖把光線斜的角度保留下來，每根光纖送到眼睛的只有和視線一樣斜的那一圈（SPEC-3D 第 15 節）。
+        // 正對著看、站得夠遠，每根光纖送來的都是正上方的光；站近或斜著看，看到的才是斜向進來的光。
+        // 「站遠一點」能改善到哪裡，看 seeFrontCorner（每根的視線都不偏時角落看到幾成）：光纖攪亂得多，站再遠四周還是會暗一些。
+        var betaT = num(st.seeBetaCornerDeg, 0);
+        var frontRel = st.seeFrontMax > 0 ? st.seeFrontCorner / st.seeFrontMax : 0, nowRel = seeM > 0 ? seeK / seeM : 0;
+        s4 += (fillM < 0.02 ? '，光源很小，最多只佔其中 ' + pct(fillM) + '%' : (offC ? '，光源偏向一邊' : '')) + '。直接看，只看得到和視線一樣斜的光：';
+        if (seeM < 0.02) {
+          s4 += '從' + EYE + '這裡看，那個方向幾乎沒有光源，亮點很暗。' + (st.seeFrontMax >= 0.02 ? '移到光源正下方那幾根的正前方才會亮。' : '');
+        } else if (nowRel >= 0.9) {
+          s4 += '從' + EYE + '這裡看（最斜 ' + betaT + '°），角落和最亮處差不多亮。';
+        } else {
+          // 角落完全看不到光源就直接說是暗的，不寫 0.00%
+          s4 += '從' + EYE + '這裡看（最斜 ' + betaT + '°），' + (nowRel < 0.0005 ? '角落那個方向沒有光源，是暗的' : '角落約是最亮處的 ' + pct(nowRel) + '%') +
+            (frontRel > nowRel + 0.1 ? '；正對著看、站遠，最多到 ' + pct(frontRel) + '%。' : '。');
+        }
       }
-      // 模擬畫的是整個收光圓錐的平均。短光纖會保住光線的角度：直接看端面時，從正前方遠一點看，看到的是圓錐中間那一小束，四周不會暗這麼多。
-      if (!even && st.lightOver && fillM >= 0.02 && !state.diffuser) s4 += '直接看端面時，站遠一點看，四周不會這麼暗。';
       text('msg-light', s4);
     }
     keepScroll(verdictBox, verdictH);
@@ -1780,13 +1917,6 @@
     } else if (state.img === 'none' && imgBefore && getSource(imgBefore)) {
       state.img = imgBefore; imgBefore = '';
     }
-    if (ps.wantCols > 1000 || ps.wantRows > 1000) {
-      // 排滿：直接算這個直徑放得下幾根。
-      var sz = P.boardSize(ps.orient);
-      var mc = P.maxCounts({ W: sz.W, H: sz.H, margin: ps.margin, d: ps.fiberD, layout: ps.layout });
-      ps.wantCols = mc.maxCols;
-      ps.wantRows = mc.maxRows;
-    }
     PRESET_KEYS.forEach(function (k) { state[k] = ps[k]; });
     // 情境按鈕不播換圖的動畫：卡片直接插到底（影子實驗是空的卡槽）
     state.cardIn = 1; cardImg = state.img; swap.active = swap.pending = false;
@@ -1797,13 +1927,11 @@
   }
 
   function matchesPreset(name) {
-    var ps = presetState(name), mc = cache.max;
+    var ps = presetState(name);
     if ((name === 'shadow') !== (state.img === 'none')) return false;
     if (state.img !== 'none' && separate() && !cardWanted()) return false;        // 圖片抽出來了，就不是那個情境
     for (var i = 0; i < PRESET_KEYS.length; i++) {
       var k = PRESET_KEYS[i], want = ps[k];
-      if (k === 'wantCols' && want > 1000) want = mc.maxCols;
-      if (k === 'wantRows' && want > 1000) want = mc.maxRows;
       if (typeof want === 'number' ? Math.abs(state[k] - want) > 1e-6 : state[k] !== want) return false;
     }
     return true;
@@ -2008,6 +2136,7 @@
     range('fiberD', function (v) { state.fiberD = v; mark('layout', 'kin', 'kout'); });
     range('na', function (v) { state.na = v; mark('kin', 'kout', 'eye'); });
     range('fiberLen', function (v) { state.fiberLen = lenFromSlider(v); mark('trans'); });
+    range('mixDeg', function (v) { state.mixDeg = clamp(Math.round(v), 0, MIX_MAX); mark('eye'); });
     range('margin', function (v) { state.margin = v; mark('layout'); });
     range('pixelate', function (v) { state.pixelate = PIX[clamp(Math.round(v), 0, PIX.length - 1)]; mark('raster'); });
     range('gap', function (v) { state.gap = clamp(v, 0, GAP_MAX); mark('kin'); });
@@ -2039,7 +2168,6 @@
 
     // 勾選
     $('lockSquare').addEventListener('change', function (e) { state.lockSquare = e.target.checked; mark('layout'); });
-    $('xray').addEventListener('change', function (e) { state.xray = e.target.checked; mark(); });
     $('diffuser').addEventListener('change', function (e) { state.diffuser = e.target.checked; mark(); });
     $('blockOn').addEventListener('change', function (e) { state.blockOn = e.target.checked; clampBlock(); mark('sample'); });
     $('blockCenter').addEventListener('click', function () {
@@ -2174,8 +2302,6 @@
     VIEWS.forEach(function (v) {
       $('view-' + v).addEventListener('click', function () { if (in3d()) h3.setView(v); });
     });
-    // 收光範圍：和控制欄的「畫出收光範圍」是同一個開關
-    $('conesBtn').addEventListener('click', function () { state.xray = !state.xray; mark(); });
 
     // 按住比對原圖
     var cmp = $('compare');
@@ -2213,7 +2339,9 @@
     function lost(db) { return num((1 - Math.pow(10, -db / 10)) * 100, 1); }
     var vals = {
       samples: String(C.samples),
-      rays: String(2 * C.samples),
+      rays: String(C.rays),
+      rings: String(C.rings),
+      ringDeg: num(Math.asin(0.5) * 180 / Math.PI / C.rings, 1),
       fresnel: num(rf * rf * 100, 1),
       tau: String(Math.round(C.diffuserTau * 100)),
       rho: String(Math.round(C.diffuserRho * 100)),

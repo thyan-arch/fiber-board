@@ -39,9 +39,6 @@
  *                      ★boardRegion [x, y, w, h]（板子在 boardCanvas 裡的像素範圍，預設整張畫布就是板子） })
  *   handle.setEnvironment({ ambientLux, panelNits, boardColor, diffuser, diffDist,
  *                           ★theta（光纖出射光錐的半角，弧度；有給的話，斜著看到 B 板變暗時，B 板的名稱下面會多一行說明） })
- *   handle.setCones({ on, theta, a })：收光光錐。on = 要不要畫；theta = 收光半角（弧度）；a = 纖芯半徑（mm）。
- *     面板蓋著時，把靠鏡頭那一排、被面板蓋到的光纖各畫一個光錐：從端面往上張開到面板為止，
- *     並在面板底面圈出收光範圍（直徑 2·(a + gap·tanθ)）。
  *   handle.setView('overview' | 'boardA' | 'side'（從側面看：調面板高度用）| 'boardB' | 'back'（從後面看接線）)
  *   ★handle.setLabels(true | false)：開關部件名稱（發光面板／A 板／光纖／B 板，和左上角那行光的路線）
  *   ★handle.setNotes([字串…])：左下角的說明多加幾行（例如「B 板畫面已調亮 12 倍」）。
@@ -62,8 +59,6 @@
  *   三樣東西都可以抓：游標下最靠近鏡頭的那一樣被抓到。從上面往下看時光源會變成半透明的框（看得到它底下的圖片和擋光片），
  *   這時要抓光源就抓它的邊框，按在框裡面抓到的是底下的東西。
  *   從側面看上下拖：圖片改 gap（光源跟著走）、光源改 dist（不能低於圖片）、擋光片改 h（不能高過光源、不能穿進 A 板）。
- *   收光光錐（setCones）：有圖片時，靠鏡頭那一排各畫一個到圖片為止的小圓錐；另外挑兩根（板子中央或擋光片正下方的那根、靠鏡頭的角落那根）
- *   把圓錐一路畫到光源：在光源上圈出的圓，落在光源裡的部分塗黃色、外面只有外框，被擋光片擋掉的部分塗深色。
  *
  * 圖片卡槽（SPEC-3D.md 第 12 節）：光源和圖片分開時，圖片是一張卡片，插在光源下方的卡槽裡。
  *   setPanel 多一個欄位：card = { xIn, xOut, locked, snapIn, snapOut } 或 null。
@@ -114,12 +109,9 @@
   var POST_R = 2.6;                       // 支架立柱的半徑
   var POST_BACK = 16;                     // 立柱站在光源、卡槽、A 板外框的後面多遠
   var GHOST_PITCH = 32;       // 鏡頭往下看超過這個角度（度）、又在光源上方：光源變成半透明的框，要抓它就抓邊框
-  var TALL_SEG = 48;          // 畫到光源的大圓錐，一圈切幾段
   var GAP_SHOW_MIN = 0.4;     // 畫的時候螢幕和板面至少留這麼一點縫（gap = 0 時才不會兩個面疊在一起閃）
   var TILT_FLAT = 35;         // 鏡頭往下看超過這個角度（度）：拖面板是在水平面上移動；以內：在面向鏡頭的垂直面上移動
   var RIM = 2.2;              // 可以抓的提示：面板外面那圈亮邊有多寬
-  var CONE_MAX = 64;          // 光錐最多畫幾個（一排超過這麼多根就畫中間連續的這幾根）
-  var CONE_SEG = 28;          // 一個光錐的圓切成幾段
   var INSET = 1.5;            // 光纖伸進板子裡多深（看起來才是插在洞裡）
   // 光纖走線（makeRoute）
   var R_DROP = 26, R_TURN = 26;    // 轉彎的半徑（中心線）：從往下轉成水平、在水平面上右轉
@@ -440,39 +432,6 @@
     return FOP.physics.eyeFactorAt(o);
   }
 
-  // ---------------------------------------------------------------- 平面上的多邊形（收光圓錐在光源、擋光片上圈到哪裡）
-
-  // 多邊形都用 [x0, z0, x1, z1, …] 表示。
-  function circlePoly(cx, cz, r, seg) {
-    var out = [];
-    for (var i = 0; i < seg; i++) { var a = 2 * Math.PI * i / seg; out.push(cx + r * Math.cos(a), cz + r * Math.sin(a)); }
-    return out;
-  }
-  function rectPoly(x0, z0, x1, z1) { return [x0, z0, x1, z0, x1, z1, x0, z1]; }
-  // 把 sub 裁成落在凸多邊形 clip 裡面的那一塊（Sutherland–Hodgman）。回傳裁好的多邊形，沒有交集回傳空陣列。
-  function clipConvex(sub, clip) {
-    var n = clip.length / 2, i, area = 0, out = sub;
-    for (i = 0; i < n; i++) { var j = (i + 1) % n; area += clip[i * 2] * clip[j * 2 + 1] - clip[j * 2] * clip[i * 2 + 1]; }
-    var sgn = area >= 0 ? 1 : -1;
-    for (i = 0; i < n && out.length >= 6; i++) {
-      var ax = clip[i * 2], az = clip[i * 2 + 1], bx = clip[((i + 1) % n) * 2], bz = clip[((i + 1) % n) * 2 + 1];
-      var inp = out, m = inp.length / 2;
-      out = [];
-      for (var k = 0; k < m; k++) {
-        var px = inp[k * 2], pz = inp[k * 2 + 1], qx = inp[((k + 1) % m) * 2], qz = inp[((k + 1) % m) * 2 + 1];
-        var dp = sgn * ((bx - ax) * (pz - az) - (bz - az) * (px - ax)), dq = sgn * ((bx - ax) * (qz - az) - (bz - az) * (qx - ax));
-        if (dp >= 0) out.push(px, pz);
-        if ((dp >= 0) !== (dq >= 0)) { var t = dp / (dp - dq); out.push(px + (qx - px) * t, pz + (qz - pz) * t); }
-      }
-    }
-    return out.length >= 6 ? out : [];
-  }
-  function polyArea(p) {
-    var a = 0, n = p.length / 2;
-    for (var i = 0; i < n; i++) { var j = (i + 1) % n; a += p[i * 2] * p[j * 2 + 1] - p[j * 2] * p[i * 2 + 1]; }
-    return Math.abs(a) / 2;
-  }
-
   // ---------------------------------------------------------------- WebGL 有沒有
 
   var glOK = null;
@@ -655,10 +614,9 @@
     flowNote.setAttribute('data-s3d-flow', '');
     flowNote.style.cssText = 'position:absolute;left:8px;top:8px;max-width:calc(100% - 16px);color:rgba(236,232,228,.86);' +
       'background:rgba(12,11,13,.6);padding:3px 8px;border-radius:4px;';
-    // 兩行：光的路線；黃色圓錐是什麼（有畫圓錐時才出現）
-    var flowLine = doc.createElement('div'), coneLine = doc.createElement('div');
-    coneLine.style.cssText = 'color:#ffd98a;display:none;';
-    flowNote.appendChild(flowLine); flowNote.appendChild(coneLine);
+    // 一行：光的路線
+    var flowLine = doc.createElement('div');
+    flowNote.appendChild(flowLine);
     labelLayer.appendChild(flowNote);
 
     var isGL2 = !!renderer.capabilities.isWebGL2;
@@ -775,17 +733,7 @@
         depthWrite: false, toneMapped: false, side: THREE.DoubleSide
       })),
       // 可以抓的提示：比面板大一圈的殼，只畫背面，從任何角度看都是面板外面的一圈亮邊
-      rim: keep(new THREE.MeshBasicMaterial({ color: 0xffd98a, side: THREE.BackSide, transparent: true, opacity: 0.85, toneMapped: false })),
-      // 收光光錐：很淡的半透明。相鄰的光錐疊在一起的地方會比較濃，看得出收光範圍互相重疊。
-      cone: keep(new THREE.MeshBasicMaterial({ color: 0xffce54, transparent: true, opacity: 0.085, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })),
-      coneCap: keep(new THREE.MeshBasicMaterial({ color: 0xffce54, transparent: true, opacity: 0.13, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })),
-      coneRing: keep(new THREE.LineBasicMaterial({ color: 0xffe2a0, transparent: true, opacity: 0.75, depthWrite: false, toneMapped: false })),
-      // 畫到光源的大圓錐：圓錐面很淡；在光源上圈到的地方塗黃色；被擋光片擋掉的部分，在光源上塗深色、在擋光片底面塗橘色
-      tall: keep(new THREE.MeshBasicMaterial({ color: 0xffce54, vertexColors: true, transparent: true, opacity: 0.058, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, blending: THREE.AdditiveBlending })),
-      tallLit: keep(new THREE.MeshBasicMaterial({ color: 0xffb62e, transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })),
-      tallCut: keep(new THREE.MeshBasicMaterial({ color: 0x1c1206, transparent: true, opacity: 0.66, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })),
-      tallHit: keep(new THREE.MeshBasicMaterial({ color: 0xff8a2a, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })),
-      tallRing: keep(new THREE.LineBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false }))
+      rim: keep(new THREE.MeshBasicMaterial({ color: 0xffd98a, side: THREE.BackSide, transparent: true, opacity: 0.85, toneMapped: false }))
     };
     // A 板上表面每根光纖的亮度（自發光貼圖）：解析度比洞的貼圖低，拖曳時每一步都要重畫
     var endCanvas = blankCanvas(8, 8, '#000');
@@ -1400,7 +1348,7 @@
     function placePanel() {
       placeStack();
       placeSlot();
-      if (!panel || panel.hidden) { panelGroup.visible = false; haloMesh.visible = false; glowMesh.visible = false; placeCones(); return; }
+      if (!panel || panel.hidden) { panelGroup.visible = false; haloMesh.visible = false; glowMesh.visible = false; return; }
       panelGroup.visible = true;
       var q = standPose(standK), ys = PANEL_T / 2 + 0.25, hh = panel.h / 2;
       flipAngle = q.th;
@@ -1414,7 +1362,6 @@
       if (M.film.opacity !== op) M.film.opacity = op;
       // 面板四周那圈漏出來的光只有螢幕才有（透明片自己不發光）；一抬起來就消失
       placeHalo(tmpC.x, tmpC.z, panel.kind !== 'film' ? clamp(1 - (y - yDown) / 22, 0, 1) : 0);
-      placeCones();
     }
     // 立著的圖（螢幕或卡片）四個角在世界座標的位置：下左、下右、上左、上右（照 k 成的姿勢算；取景、名牌用）
     var standPts = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
@@ -1527,246 +1474,6 @@
       }
       glowGeo.attributes.position.needsUpdate = true;
       glowMesh.visible = true;
-    }
-
-    // ---------- 收光光錐
-    // 每根光纖只收得進一個圓錐裡的光（半角 θa）。面板蓋著時，把靠鏡頭那一排、被面板蓋到的光纖各畫一個：
-    // 從端面（半徑 a 的纖芯）往上張開，到面板的螢幕為止，半徑變成 a + gap·tanθa；螢幕上圈出收光範圍。
-    // 面板拉高，圓錐就長高、頂端的圓變大，和隔壁的疊在一起：這就是 B 板變糊的原因。
-    // 只是把 app 給的 θa、a 和現在的 gap 畫出來，沒有另外算物理。
-    var cones = { on: false, theta: 0, a: 0, list: null, key: '', count: 0 };
-    var coneGroup = new THREE.Group();
-    coneGroup.visible = false;
-    scene.add(coneGroup);
-    var coneGeo = keep(new THREE.BufferGeometry()), capGeo = keep(new THREE.BufferGeometry()), ringGeo = keep(new THREE.BufferGeometry());
-    var conePos = new Float32Array(CONE_MAX * CONE_SEG * 2 * 3);       // 每個光錐：下面一圈、上面一圈
-    var capPos = new Float32Array(CONE_MAX * (CONE_SEG + 1) * 3);      // 螢幕上的圓：圓心＋一圈
-    var ringPos = new Float32Array(CONE_MAX * CONE_SEG * 3);           // 圓的外框
-    var CONE_COS = new Float32Array(CONE_SEG), CONE_SIN = new Float32Array(CONE_SEG);
-    (function () {
-      var ci = [], pi = [], ri = [], c, j, b, q;
-      for (j = 0; j < CONE_SEG; j++) { CONE_COS[j] = Math.cos(2 * Math.PI * j / CONE_SEG); CONE_SIN[j] = Math.sin(2 * Math.PI * j / CONE_SEG); }
-      for (c = 0; c < CONE_MAX; c++) {
-        b = c * CONE_SEG * 2;
-        for (j = 0; j < CONE_SEG; j++) {
-          q = (j + 1) % CONE_SEG;
-          ci.push(b + j, b + q, b + CONE_SEG + j, b + q, b + CONE_SEG + q, b + CONE_SEG + j);
-        }
-        b = c * (CONE_SEG + 1);
-        for (j = 0; j < CONE_SEG; j++) pi.push(b, b + 1 + j, b + 1 + (j + 1) % CONE_SEG);
-        b = c * CONE_SEG;
-        for (j = 0; j < CONE_SEG; j++) ri.push(b + j, b + (j + 1) % CONE_SEG);
-      }
-      coneGeo.setAttribute('position', new THREE.BufferAttribute(conePos, 3).setUsage(THREE.DynamicDrawUsage)); coneGeo.setIndex(ci);
-      capGeo.setAttribute('position', new THREE.BufferAttribute(capPos, 3).setUsage(THREE.DynamicDrawUsage)); capGeo.setIndex(pi);
-      ringGeo.setAttribute('position', new THREE.BufferAttribute(ringPos, 3).setUsage(THREE.DynamicDrawUsage)); ringGeo.setIndex(ri);
-    })();
-    var coneMesh = new THREE.Mesh(coneGeo, M.cone), capMesh = new THREE.Mesh(capGeo, M.coneCap), ringMesh = new THREE.LineSegments(ringGeo, M.coneRing);
-    [coneMesh, capMesh, ringMesh].forEach(function (m, i) { m.frustumCulled = false; m.renderOrder = 4 + i; coneGroup.add(m); });
-
-    // ---------- 畫到光源的大圓錐（光源和圖片分開時）
-    // 挑兩根光纖，把收光的圓錐一路畫到光源：
-    //   一根在板子中央（放了擋光片就挑擋光片正下方那根），一根在最靠鏡頭的角落。
-    // 圓錐在光源的高度圈出一個大圓（直徑 = lightFootprintD）：落在光源裡的部分塗黃色，落在外面的只剩外框（那裡看到的是房間，
-    // 所以靠邊的光纖比較暗）；被擋光片擋掉的部分，在擋光片底面塗橘色、投影到光源上塗深色。只是把幾何畫出來，沒有另外算物理。
-    var TALL_MAX = 2, POLY_CAP = 2 * (TALL_SEG + 80);
-    var tall = { count: 0, key: '', list: [], fill: [], cut: [] };
-    var tallGroup = new THREE.Group();
-    tallGroup.visible = false;
-    scene.add(tallGroup);
-    var tallGeo = keep(new THREE.BufferGeometry()), tallLitGeo = keep(new THREE.BufferGeometry()), tallCutGeo = keep(new THREE.BufferGeometry());
-    var tallHitGeo = keep(new THREE.BufferGeometry()), tallRingGeo = keep(new THREE.BufferGeometry());
-    // 每個圓錐四圈頂點：光纖端面、擋光片的高度（兩圈，上下兩段各用一圈）、光源。
-    // 上半段（擋光片到光源）的亮度照「沒被擋掉的比例」調，整個被擋住就看不到。
-    var tallPos = new Float32Array(TALL_MAX * TALL_SEG * 4 * 3), tallCol = new Float32Array(TALL_MAX * TALL_SEG * 4 * 3);
-    var tallLitPos = new Float32Array(POLY_CAP * 9), tallCutPos = new Float32Array(POLY_CAP * 9), tallHitPos = new Float32Array(POLY_CAP * 9);
-    var tallRingPos = new Float32Array(TALL_MAX * 3 * TALL_SEG * 2 * 3);
-    (function () {
-      var ci = [], c, j, b, q;
-      for (c = 0; c < TALL_MAX; c++) for (var band = 0; band < 2; band++) {
-        b = c * TALL_SEG * 4 + band * 2 * TALL_SEG;
-        for (j = 0; j < TALL_SEG; j++) { q = (j + 1) % TALL_SEG; ci.push(b + j, b + q, b + TALL_SEG + j, b + q, b + TALL_SEG + q, b + TALL_SEG + j); }
-      }
-      tallGeo.setAttribute('position', new THREE.BufferAttribute(tallPos, 3).setUsage(THREE.DynamicDrawUsage)); tallGeo.setIndex(ci);
-      tallGeo.setAttribute('color', new THREE.BufferAttribute(tallCol, 3).setUsage(THREE.DynamicDrawUsage));
-      tallLitGeo.setAttribute('position', new THREE.BufferAttribute(tallLitPos, 3).setUsage(THREE.DynamicDrawUsage));
-      tallCutGeo.setAttribute('position', new THREE.BufferAttribute(tallCutPos, 3).setUsage(THREE.DynamicDrawUsage));
-      tallHitGeo.setAttribute('position', new THREE.BufferAttribute(tallHitPos, 3).setUsage(THREE.DynamicDrawUsage));
-      tallRingGeo.setAttribute('position', new THREE.BufferAttribute(tallRingPos, 3).setUsage(THREE.DynamicDrawUsage));
-    })();
-    var tallMeshes = [new THREE.Mesh(tallGeo, M.tall), new THREE.Mesh(tallLitGeo, M.tallLit), new THREE.Mesh(tallCutGeo, M.tallCut),
-      new THREE.Mesh(tallHitGeo, M.tallHit), new THREE.LineSegments(tallRingGeo, M.tallRing)];
-    tallMeshes.forEach(function (m, i) { m.frustumCulled = false; m.renderOrder = 7 + i; tallGroup.add(m); });
-    // 把多邊形（[x, z, …]）切成扇形的三角形寫進 arr，高度 y；回傳寫到哪裡（頂點數）
-    function fanInto(arr, at, poly, y) {
-      var n = poly.length / 2, i, o = at * 3;
-      for (i = 1; i < n - 1 && at + 3 <= arr.length / 3; i++, at += 3) {
-        arr[o++] = poly[0]; arr[o++] = y; arr[o++] = poly[1];
-        arr[o++] = poly[i * 2]; arr[o++] = y; arr[o++] = poly[i * 2 + 1];
-        arr[o++] = poly[i * 2 + 2]; arr[o++] = y; arr[o++] = poly[i * 2 + 3];
-      }
-      return at;
-    }
-    function ringInto(arr, at, cx, cz, r, y) {
-      var o = at * 3, j;
-      for (j = 0; j < TALL_SEG; j++, at += 2) {
-        var a0 = 2 * Math.PI * j / TALL_SEG, a1 = 2 * Math.PI * (j + 1) / TALL_SEG;
-        arr[o++] = cx + r * Math.cos(a0); arr[o++] = y; arr[o++] = cz + r * Math.sin(a0);
-        arr[o++] = cx + r * Math.cos(a1); arr[o++] = y; arr[o++] = cz + r * Math.sin(a1);
-      }
-      return at;
-    }
-    function pickTall() {
-      var X = layout.x, Y = layout.y, n = layout.n, cols = Math.max(1, layout.cols | 0), k;
-      var tx = stack.block ? stack.block.cx : g.W / 2, ty = stack.block ? stack.block.cy : g.H / 2;
-      var best = 0, bd = 1e18, d;
-      for (k = 0; k < n; k++) { d = (X[k] - tx) * (X[k] - tx) + (Y[k] - ty) * (Y[k] - ty); if (d < bd) { bd = d; best = k; } }
-      // 最靠鏡頭的角落
-      var cs = [0, cols - 1, n - cols, n - 1], corner = -1, cd = 1e18;
-      for (var q = 0; q < 4; q++) {
-        k = cs[q];
-        if (k < 0 || k >= n) continue;
-        var wx = g.aLeft + X[k], wz = g.Az + g.H / 2 - Y[k];
-        d = (wx - camera.position.x) * (wx - camera.position.x) + (wz - camera.position.z) * (wz - camera.position.z);
-        if (d < cd) { cd = d; corner = k; }
-      }
-      tall.list = corner >= 0 && corner !== best ? [best, corner] : [best];
-    }
-    function tallSide() {
-      // 鏡頭在 A 板的哪一個象限（決定挑哪個角落）
-      return (camera.position.x >= g.Ax ? 1 : 0) + (camera.position.z >= g.Az ? 2 : 0);
-    }
-    function placeTall() {
-      var show = cones.on && cones.theta > 0 && cones.a > 0 && isSep() && layout && layout.n && lightGroup.visible;
-      if (!show) { tallGroup.visible = false; tall.count = 0; tall.side = -1; return; }
-      var side = tall.side = tallSide(), B = stack.block;
-      var key = [layout.sig, layout.n, side, B ? B.cx.toFixed(1) + ',' + B.cy.toFixed(1) : ''].join('|');
-      if (key !== tall.key) { tall.key = key; pickTall(); }
-      var list = tall.list, N = Math.min(list.length, TALL_MAX), a = cones.a, tanT = Math.tan(cones.theta);
-      var hs = lightHs(), RL = a + hs * tanT, yb = A_TOP + 0.14, yl = lightGroup.position.y - 0.12;
-      var L = stack.light, lx0 = g.aLeft + L.x, lz1 = g.Az + g.H / 2 - L.y;
-      var lampPoly = rectPoly(lx0, lz1 - L.h, lx0 + L.w, lz1);
-      var bh = B ? blockHNow() : 0, blockPoly = null, ybk = 0, Rb = 0;
-      if (B && bh > 0.2) {
-        var hf = blockHalf(B), bx = g.aLeft + B.cx, bz = g.Az + g.H / 2 - B.cy;
-        blockPoly = B.shape === 'disc' ? circlePoly(bx, bz, hf.hw, 64) : rectPoly(bx - hf.hw, bz - hf.hh, bx + hf.hw, bz + hf.hh);
-        ybk = blockGroup.position.y - 0.12; Rb = a + bh * tanT;
-      }
-      var nLit = 0, nCut = 0, nHit = 0, nRing = 0, i, j, o;
-      tall.fill = []; tall.cut = [];
-      for (i = 0; i < N; i++) {
-        var cx = g.aLeft + layout.x[list[i]], cz = g.Az + g.H / 2 - layout.y[list[i]];
-        var circ = circlePoly(cx, cz, RL, TALL_SEG), lit = clipConvex(circ, lampPoly), full = polyArea(circ);
-        if (lit.length) nLit = fanInto(tallLitPos, nLit, lit, yl);
-        nRing = ringInto(tallRingPos, nRing, cx, cz, RL, yl);
-        var cutA = 0, pass = 1, yMid = (yb + yl) / 2, rMid = (a + RL) / 2;
-        if (blockPoly) {
-          var hitP = clipConvex(circlePoly(cx, cz, Rb, TALL_SEG), blockPoly);
-          if (hitP.length) {
-            // 這根的圓錐碰到擋光片：在擋光片的高度圈出圓錐的截面，被擋到的那一塊塗橘色
-            yMid = ybk; rMid = Rb;
-            // 沒被擋掉的比例照截面的面積算（示意：圓錐畫得多淡）。光纖實際收到的光還要照 cos⁴θ 加權，那是 app 算的（input）。
-            pass = clamp(1 - polyArea(hitP) / (Math.PI * Rb * Rb), 0, 1);
-            nRing = ringInto(tallRingPos, nRing, cx, cz, Rb, ybk);
-            nHit = fanInto(tallHitPos, nHit, hitP, ybk);
-            // 投影到光源的高度：以這根光纖為中心放大 RL ÷ Rb 倍
-            var kx = RL / Rb, proj = [];
-            for (j = 0; j < hitP.length; j += 2) proj.push(cx + (hitP[j] - cx) * kx, cz + (hitP[j + 1] - cz) * kx);
-            var cutP = clipConvex(proj, lampPoly);
-            if (cutP.length) { nCut = fanInto(tallCutPos, nCut, cutP, yl - 0.1); cutA = polyArea(cutP); }
-          }
-        }
-        if (filmShown() && gapNow() > 0.5 && !standing() && layout.x[list[i]] >= panel.x && layout.x[list[i]] <= panel.x + panel.w) nRing = ringInto(tallRingPos, nRing, cx, cz, a + gapNow() * tanT, A_TOP + panelGap() - 0.1);
-        tall.fill.push(full > 0 ? polyArea(lit) / full : 0); tall.cut.push(full > 0 ? cutA / full : 0);
-        // 圓錐面：端面 → 擋光片的高度（沒碰到擋光片就取中間）→ 光源。上半段的亮度 = 沒被擋掉的比例。
-        var rr = [a, rMid, rMid, RL], yy = [yb, yMid, yMid, yl], kk = [1, 1, pass, pass];
-        o = i * TALL_SEG * 4 * 3;
-        for (var ring = 0; ring < 4; ring++) for (j = 0; j < TALL_SEG; j++, o += 3) {
-          var ang = 2 * Math.PI * j / TALL_SEG;
-          tallPos[o] = cx + rr[ring] * Math.cos(ang); tallPos[o + 1] = yy[ring]; tallPos[o + 2] = cz + rr[ring] * Math.sin(ang);
-          tallCol[o] = tallCol[o + 1] = tallCol[o + 2] = kk[ring];
-        }
-      }
-      tallGeo.attributes.position.needsUpdate = true; tallGeo.attributes.color.needsUpdate = true; tallGeo.setDrawRange(0, N * TALL_SEG * 12);
-      tallLitGeo.attributes.position.needsUpdate = true; tallLitGeo.setDrawRange(0, nLit);
-      tallCutGeo.attributes.position.needsUpdate = true; tallCutGeo.setDrawRange(0, nCut);
-      tallHitGeo.attributes.position.needsUpdate = true; tallHitGeo.setDrawRange(0, nHit);
-      tallRingGeo.attributes.position.needsUpdate = true; tallRingGeo.setDrawRange(0, nRing);
-      tall.count = N;
-      tallGroup.visible = N > 0;
-    }
-
-    // 挑哪幾根：被面板蓋到的光纖裡，最靠鏡頭的那一排（鏡頭在前後方向就挑一橫排，在左右方向就挑一直排）。
-    // 一排超過 CONE_MAX 根，就畫中間連續的那幾根（相鄰的光纖要真的相鄰，才看得出重疊）。
-    function pickCones() {
-      cones.list = null;
-      if (!layout || !layout.n || !panel) return;
-      var X = layout.x, Y = layout.y, n = layout.n, cols = Math.max(1, layout.cols | 0);
-      var x0 = panel.x, x1 = panel.x + panel.w, y0 = panel.y, y1 = panel.y + panel.h, k;
-      panelCenterXZ(tmpC);
-      var dx = camera.position.x - tmpC.x, dz = camera.position.z - tmpC.z;
-      var alongRow = Math.abs(dz) >= Math.abs(dx);          // true：挑一橫排（by 一樣）
-      // 靠鏡頭那一側：橫排看 by（by 小的靠觀眾 +Z），直排看 bx
-      var best = -1, bestV = 0, v;
-      for (k = 0; k < n; k++) {
-        if (X[k] < x0 || X[k] > x1 || Y[k] < y0 || Y[k] > y1) continue;
-        v = alongRow ? (dz >= 0 ? -Y[k] : Y[k]) : (dx >= 0 ? X[k] : -X[k]);
-        if (best < 0 || v > bestV + 1e-4) { best = k; bestV = v; }
-      }
-      if (best < 0) return;
-      var pick = [];
-      if (alongRow) {
-        var r0 = Math.floor(best / cols) * cols;
-        for (k = r0; k < Math.min(n, r0 + cols); k++) if (X[k] >= x0 && X[k] <= x1) pick.push(k);
-      } else {
-        // 直排：每一橫排裡挑 bx 最靠那一側、而且被蓋到的那一根（交錯排列時隔排會錯開半格，一樣算同一排）
-        var tol = layout.cols > 1 ? (layout.W - 2 * layout.margin) / layout.cols * 0.75 : 1e9;
-        for (k = 0; k < n; k++) {
-          if (X[k] < x0 || X[k] > x1 || Y[k] < y0 || Y[k] > y1) continue;
-          if (Math.abs(X[k] - X[best]) <= tol && (pick.length === 0 || Math.floor(pick[pick.length - 1] / cols) !== Math.floor(k / cols))) pick.push(k);
-        }
-      }
-      if (pick.length > CONE_MAX) {
-        var st = Math.floor((pick.length - CONE_MAX) / 2);
-        pick = pick.slice(st, st + CONE_MAX);
-      }
-      cones.list = pick;
-    }
-
-    // 鏡頭在面板的哪一側（0 前、1 後、2 右、3 左）
-    function coneSide() {
-      panelCenterXZ(tmpC);
-      var dx = camera.position.x - tmpC.x, dz = camera.position.z - tmpC.z;
-      return Math.abs(dz) >= Math.abs(dx) ? (dz >= 0 ? 0 : 1) : (dx >= 0 ? 2 : 3);
-    }
-    // 照現在的 gap 把光錐擺好。面板立著（或正在立起來、蓋回去）、或沒有蓋到任何光纖時不畫。
-    function placeCones() {
-      placeTall();
-      var show = cones.on && cones.theta > 0 && cones.a > 0 && panel && !panel.hidden && layout && !standing();
-      if (!show) { coneGroup.visible = false; cones.count = 0; cones.side = -1; if (panel) cones.side = coneSide(); return; }
-      // 面板位置、板子、鏡頭在哪一側變了才重新挑
-      var side = cones.side = coneSide();
-      var key = [layout.sig, layout.n, panel.x.toFixed(2), panel.y.toFixed(2), panel.w, panel.h, side].join('|');
-      if (key !== cones.key) { cones.key = key; pickCones(); }
-      var list = cones.list, N = list ? list.length : 0;
-      cones.count = N;
-      if (!N) { coneGroup.visible = false; return; }
-      var X = layout.x, Y = layout.y, gap = panelGap(), a = cones.a, R = a + gapNow() * Math.tan(cones.theta);
-      var yb = A_TOP + 0.12, yt = A_TOP + gap - 0.06, i, j, o, cx, cz;
-      for (i = 0; i < N; i++) {
-        cx = g.aLeft + X[list[i]]; cz = g.Az + g.H / 2 - Y[list[i]];
-        o = i * CONE_SEG * 2 * 3;
-        for (j = 0; j < CONE_SEG; j++, o += 3) { conePos[o] = cx + a * CONE_COS[j]; conePos[o + 1] = yb; conePos[o + 2] = cz + a * CONE_SIN[j]; }
-        for (j = 0; j < CONE_SEG; j++, o += 3) { conePos[o] = cx + R * CONE_COS[j]; conePos[o + 1] = yt; conePos[o + 2] = cz + R * CONE_SIN[j]; }
-        o = i * (CONE_SEG + 1) * 3;
-        capPos[o] = cx; capPos[o + 1] = yt; capPos[o + 2] = cz; o += 3;
-        for (j = 0; j < CONE_SEG; j++, o += 3) { capPos[o] = cx + R * CONE_COS[j]; capPos[o + 1] = yt; capPos[o + 2] = cz + R * CONE_SIN[j]; }
-        o = i * CONE_SEG * 3;
-        for (j = 0; j < CONE_SEG; j++, o += 3) { ringPos[o] = cx + R * CONE_COS[j]; ringPos[o + 1] = yt; ringPos[o + 2] = cz + R * CONE_SIN[j]; }
-      }
-      coneGeo.attributes.position.needsUpdate = true; capGeo.attributes.position.needsUpdate = true; ringGeo.attributes.position.needsUpdate = true;
-      coneGeo.setDrawRange(0, N * CONE_SEG * 6); capGeo.setDrawRange(0, N * CONE_SEG * 3); ringGeo.setDrawRange(0, N * CONE_SEG * 2);
-      coneGroup.visible = true;
     }
 
     // ---------- 光纖
@@ -2078,7 +1785,7 @@
             var dep = Math.max(1, -rel.dot(dir)), px = rel.dot(right) / dep, py = rel.dot(upv) / dep;
             if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
           }
-          // 畫面最上面那一條是左上角的說明（光的路線、黃色圓錐是什麼）：光源就在左上方，取景時把那一條讓出來，才不會被字蓋住
+          // 畫面最上面那一條是左上角的說明（光的路線）：光源就在左上方，取景時把那一條讓出來，才不會被字蓋住
           // 立著的圖上面還有一張名牌；手機上「抓著拖拖看」的提示也疊在上面那一條（keepOut），一起讓出來
           var topBox = cornerBox.flowH + 14, kq;
           if (sp) { for (kq = 0; kq < keepOut.length; kq++) if (keepOut[kq].y0 < lastH * 0.3 && keepOut[kq].y1 + 6 > topBox) topBox = keepOut[kq].y1 + 6; topBox += 30; }
@@ -2168,23 +1875,26 @@
       };
     }
 
+    // 鏡頭的位置回報給 app：直接看端面時，每根光纖的亮度跟著視線的偏角連續地變（SPEC-3D 第 15 節），
+    // 所以鏡頭停在哪裡，最後一定要回報到那裡（不能留下「差不到 0.3 mm 就不報」的誤差，不然同一個視角前後兩次的 B 板會差一點點）。
+    // 移動中：根數不多就每幀回報（差不到 0.3 mm 的小移動先不報）；根數很多、或只是小移動，等鏡頭停下來再報。
     var lastEye = null, eyeTimer = 0;
     function emitEye() {
       eyeTimer = 0;
       if (disposed || !callbacks.onEye) return;
       var e = getEye();
-      if (lastEye && Math.abs(e.ex - lastEye.ex) < 0.3 && Math.abs(e.ey - lastEye.ey) < 0.3 && Math.abs(e.ez - lastEye.ez) < 0.3) return;
+      if (lastEye && e.ex === lastEye.ex && e.ey === lastEye.ey && e.ez === lastEye.ez) return;
       lastEye = e;
       callbacks.onEye(e);
     }
     function checkEye() {
       if (!callbacks.onEye || !layout) return;
       var e = getEye();
-      if (lastEye && Math.abs(e.ex - lastEye.ex) < 0.3 && Math.abs(e.ey - lastEye.ey) < 0.3 && Math.abs(e.ez - lastEye.ez) < 0.3) return;
-      if (layout.n <= EYE_LIVE_N && !eyeTimer) { emitEye(); return; }
-      // 根數很多：等鏡頭停下來再回報
-      if (eyeTimer) root.clearTimeout(eyeTimer);
-      eyeTimer = root.setTimeout(emitEye, 170);
+      if (lastEye && e.ex === lastEye.ex && e.ey === lastEye.ey && e.ez === lastEye.ez) return;
+      var small = lastEye && Math.abs(e.ex - lastEye.ex) < 0.3 && Math.abs(e.ey - lastEye.ey) < 0.3 && Math.abs(e.ez - lastEye.ez) < 0.3;
+      if (eyeTimer) { root.clearTimeout(eyeTimer); eyeTimer = 0; }
+      if (!small && layout.n <= EYE_LIVE_N) { emitEye(); return; }
+      eyeTimer = root.setTimeout(emitEye, small ? 90 : 170);
     }
 
     // ---------- 重繪（有變化才畫）
@@ -2220,13 +1930,10 @@
         camera.position.x += nx - tg.x; camera.position.y += ny - tg.y; camera.position.z += nz - tg.z;
         tg.set(nx, ny, nz);
       }
-      if (cones.on && cones.count >= 0 && panel && (coneSide() !== cones.side || (tall.side >= 0 && tallSide() !== tall.side))) placeCones();
       // 光源的外殼：鏡頭從上面往下看時變成半透明的框
       var gk = ghostK(), op = 1 - 0.8 * gk;
       if (M.lampBody.opacity !== op) {
         M.lampBody.opacity = op; M.lampBody.depthWrite = gk < 0.5;
-        // 從上面看時，圓錐在光源上圈出的那幾塊顏色也畫淡一點，才不會蓋住底下的板子和擋光片
-        M.tallLit.opacity = 0.42 * (1 - 0.72 * gk); M.tallCut.opacity = 0.66 * (1 - 0.6 * gk);
       }
       var t0 = now();
       renderer.render(scene, camera);
@@ -2371,7 +2078,7 @@
       else placeLabel(L, mx, botY, 0, L.h / 2 + 12, true);
     }
     function mm(v) { return v >= 99.95 || Math.abs(v - Math.round(v)) < 0.05 ? String(Math.round(v)) : v.toFixed(1); }
-    var labelMode = '', coneNoteOn = null;
+    var labelMode = '';
     function updateLabels() {
       var narrow = lastW < 520, sep = isSep();
       var modeKey = (narrow ? 'n' : 'w') + (sep ? (filmShown() ? 's' : 'o') : 'c');
@@ -2381,13 +2088,9 @@
         note.style.fontSize = narrow ? '11px' : '12px';
         var flowText = sep ? (filmShown() ? '光源 → 圖片 → A 板 → 光纖 → B 板' : '光源 → A 板 → 光纖 → B 板') : '螢幕 → A 板 → 光纖 → B 板';
         flowLine.textContent = (narrow ? '光：' : '光的路線：') + flowText;
-        coneLine.textContent = narrow ? '黃色圓錐：一根光纖的收光範圍' : '黃色圓錐：一根光纖收得到光的範圍';
         for (var key in LABELS) LABELS[key].w = 0;
         cornerBox.dirty = true;
       }
-      // 黃色圓錐的說明：畫面上有圓錐時才寫
-      var coneNote = coneGroup.visible || tallGroup.visible;
-      if (coneNote !== coneNoteOn) { coneNoteOn = coneNote; coneLine.style.display = coneNote ? 'block' : 'none'; cornerBox.dirty = true; }
       labelLayer.style.display = labelsOn ? 'block' : 'none';
       if (!labelsOn || !sized) return;
       if (cornerBox.dirty || cornerBox.forW !== lastW) {
@@ -3196,15 +2899,6 @@
       requestRender();
     }
 
-    function setCones(c) {
-      if (disposed || !c) return;
-      var on = !!c.on, theta = isFinite(c.theta) && c.theta > 0 ? +c.theta : 0, a = isFinite(c.a) && c.a > 0 ? +c.a : 0;
-      if (on === cones.on && theta === cones.theta && a === cones.a) return;
-      cones.on = on; cones.theta = theta; cones.a = a;
-      placeCones();
-      requestRender();
-    }
-
     // 名牌要避開的區域（例如頁面疊在畫面上的提示文字）。rects = [{ x0, y0, x1, y1 }]，單位是容器裡的 CSS 像素。
     function setKeepOut(rects) {
       if (disposed) return;
@@ -3275,7 +2969,6 @@
       setStack: setStack,
       setInput: setInput,
       setEnvironment: setEnvironment,
-      setCones: setCones,
       setNotes: setNotes,
       setKeepOut: setKeepOut,
       setView: function (name) { if (!disposed) setView(name, false); },
@@ -3309,15 +3002,13 @@
             blockH: stack.block ? blockHNow() : null, blockY: blockGroup.visible ? blockGroup.position.y : null,
             blockCx: stack.block ? stack.block.cx : null, blockCy: stack.block ? stack.block.cy : null,
             ghost: ghostK(), lampOpacity: M.lampBody.opacity,
-            tall: tallGroup.visible ? tall.count : 0, tallFill: tall.fill, tallCut: tall.cut, tallList: tall.list,
             distL: LABELS.distL.shown ? LABELS.distL.text : '', distB: LABELS.distB.shown ? LABELS.distB.text : '',
-            dimL: DIMS.distL.shown, dimB: DIMS.distB.shown, flow: flowLine.textContent, coneNote: coneNoteOn ? coneLine.textContent : '',
+            dimL: DIMS.distL.shown, dimB: DIMS.distB.shown, flow: flowLine.textContent,
             // 卡槽：卡片的左緣、插進去幾成、軌道的範圍（世界座標）、支架有沒有畫
             card: isCard() ? { x: panel.x, xIn: panel.card.xIn, xOut: panel.card.xOut, frac: cardFrac(), locked: panel.card.locked, out: cardOut() } : null,
             slot: slotNow ? { x0: slotNow.x0, x1: slotNow.x1, y: slotNow.y, zF: slotNow.zF, zB: slotNow.zB, zc: slotNow.zc } : null,
             stand: !!(slotGroup.visible && slotParts), postTop: slotParts && slotGroup.visible ? slotParts.postL.scale.y : null,
             dragRail: drag ? !!drag.rail : null,
-            cones: coneGroup.visible ? cones.count : 0, coneR: cones.a + (panel ? gapNow() : 0) * Math.tan(cones.theta),
             dist: LABELS.dist.shown ? LABELS.dist.text : '', dimShown: dim.shown,
             labels: Object.keys(LABELS).filter(function (k) { return LABELS[k].shown; }).map(function (k) {
               var r = LABELS[k].rect || { x0: 0, y0: 0, x1: 0, y1: 0 };
@@ -3355,7 +3046,6 @@
     // 幾何約定，給測試用
     _geom: {
       place: place, makeRoute: makeRoute, pathSpec: pathSpec, fiberPath: fiberPath, rampS: rampS, pairHoles: pairHoles, pickDrawn: pickDrawn,
-      clipConvex: clipConvex, circlePoly: circlePoly, rectPoly: rectPoly, polyArea: polyArea,
       DIM: {
         GAP_MAX: GAP_MAX, TILT_FLAT: TILT_FLAT, BEZEL: BEZEL,
         A_TOP: A_TOP, BOARD_T: BOARD_T, B_BOTTOM: B_BOTTOM, GAP_X: B_CX - A_CX - 210, FRAME_W: FRAME_W, FRAME_H: FRAME_H, LEG_R: LEG_R,
